@@ -1,0 +1,74 @@
+#
+# Scenario: donor thread held inside sst_sent(), disconnect
+#
+SET GLOBAL wsrep_provider_options = 'dbug=d,sst_sent';
+# Restart node_1, it rejoins with IST from node_2
+# restart
+SET SESSION wsrep_on = 0;
+SET SESSION wsrep_on = 1;
+SET GLOBAL wsrep_provider_options = 'dbug=';
+SET SESSION wsrep_sync_wait = 0;
+SET GLOBAL wsrep_cluster_address = '';
+# Ending the connection must wait for sst_sent()
+include/assert.inc [Galera on node_2 must still be the donor]
+# Let the donor thread continue
+SET SESSION wsrep_on = OFF;
+SET SESSION wsrep_on = ON;
+# Reconnect node_2 to the cluster
+include/assert.inc [node_2 must not report sst_sent() to a closed provider or to another connection]
+#
+# Scenario: donor thread held inside sst_sent(), shutdown
+#
+SET GLOBAL wsrep_provider_options = 'dbug=d,sst_sent';
+# Restart node_1, it rejoins with IST from node_2
+# restart
+SET SESSION wsrep_on = 0;
+SET SESSION wsrep_on = 1;
+SET GLOBAL wsrep_provider_options = 'dbug=';
+SET SESSION wsrep_sync_wait = 0;
+SHUTDOWN;
+# Ending the connection must wait for sst_sent()
+include/assert.inc [Galera on node_2 must still be the donor]
+# Let the donor thread continue
+include/assert_grep.inc [node_2 must not report sst_sent() to a closed provider]
+include/assert_grep.inc [sst_sent() on node_2 must not fail]
+# Restart node_2
+# restart
+#
+# Scenario: donor thread held before sst_sent(), disconnect
+#
+SET GLOBAL debug = '+d,syncpoint_wsrep_donor_before_sst_sent';
+# Restart node_1, it rejoins with IST from node_2
+# restart
+SET DEBUG_SYNC = 'now WAIT_FOR reached_wsrep_donor_before_sst_sent';
+SET GLOBAL debug = '-d,syncpoint_wsrep_donor_before_sst_sent';
+# Stop replication on node_2 while the donor thread is held
+SET GLOBAL wsrep_cluster_address = '';
+# Let the donor thread report the end of the SST
+SET DEBUG_SYNC = 'now SIGNAL continue_wsrep_donor_before_sst_sent';
+# The end of the SST is not passed to the closed provider
+SET SESSION wsrep_sync_wait = 0;
+SET SESSION wsrep_sync_wait = DEFAULT;
+SET SESSION wsrep_on = OFF;
+SET SESSION wsrep_on = ON;
+# Reconnect node_2 to the cluster
+SET DEBUG_SYNC = 'RESET';
+include/assert.inc [node_2 must not report sst_sent() to a closed provider or to another connection]
+#
+# Scenario: donor thread held before sst_sent(), reconnect
+#
+SET GLOBAL debug = '+d,syncpoint_wsrep_donor_before_sst_sent';
+# Restart node_1, it rejoins with IST from node_2
+# restart
+SET DEBUG_SYNC = 'now WAIT_FOR reached_wsrep_donor_before_sst_sent';
+SET GLOBAL debug = '-d,syncpoint_wsrep_donor_before_sst_sent';
+# Stop replication on node_2 while the donor thread is held
+SET GLOBAL wsrep_cluster_address = '';
+# Reconnect node_2 to the cluster
+# Let the donor thread report the end of the SST
+SET DEBUG_SYNC = 'now SIGNAL continue_wsrep_donor_before_sst_sent';
+# The end of the SST is not passed to the new connection
+SET SESSION wsrep_on = OFF;
+SET SESSION wsrep_on = ON;
+SET DEBUG_SYNC = 'RESET';
+include/assert.inc [node_2 must not report sst_sent() to a closed provider or to another connection]
