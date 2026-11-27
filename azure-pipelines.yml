@@ -11,13 +11,7 @@
 #   }
 #
 # Omit templateParameters (or pass false) for the five default configs; pass
-<<<<<<< HEAD
-# true for all 34. It also appears as a checkbox in the Run pipeline dialog.
-||||||| 57878ff8786
 # true for all 36. It also appears as a checkbox in the Run pipeline dialog.
-=======
-# true for all 38. It also appears as a checkbox in the Run pipeline dialog.
->>>>>>> ps/release-8.4.13-13
 parameters:
 - name: fullCI
   displayName: 'Build all configs, not just the default five'
@@ -178,13 +172,7 @@ jobs:
   # Two tiers of coverage:
   #
   #   default   the five configs listed first -- built on every pull request.
-<<<<<<< HEAD
-  #   extended  the remaining 29, each guarded so they are built only when the
-||||||| 57878ff8786
   #   extended  the remaining 31, each guarded so they are built only when the
-=======
-  #   extended  the remaining 33, each guarded so they are built only when the
->>>>>>> ps/release-8.4.13-13
   #             fullCI parameter is set (how GitHub Actions asks for a full run)
   #             or on the nightly schedule.
   #
@@ -200,13 +188,7 @@ jobs:
   #
   # The gate keys on the parameter rather than on Build.Reason because a run
   # created through the REST API reports Build.Reason=Manual -- so testing
-<<<<<<< HEAD
-  # "not a pull request" would make every GitHub-Actions-queued run build all 34.
-||||||| 57878ff8786
   # "not a pull request" would make every GitHub-Actions-queued run build all 36.
-=======
-  # "not a pull request" would make every GitHub-Actions-queued run build all 38.
->>>>>>> ps/release-8.4.13-13
   # Schedule is kept so the nightly still covers everything.
   #
   # It cannot key on the branch, which is what an earlier attempt did. Measured
@@ -258,46 +240,18 @@ jobs:
 
       # Extended coverage below: built only with fullCI, or on the nightly.
 
-<<<<<<< HEAD
-      # macOS 14 (disabled)
-      # ${{ if or(parameters.fullCI, eq(variables['Build.Reason'], 'Schedule')) }}:
-      #   macOS 14 RelWithDebInfo:
-      #     imageName: 'macOS-14'
+      # macOS 15 (disabled)
+      # ${{ if or(parameters.fullCI, eq(variables['Build.Reason'], 'Schedule'), in(parameters.targets, 'all', 'macos')) }}:
+      #   macOS 15 RelWithDebInfo:
+      #     imageName: 'macOS-15'
       #     Compiler: clang
       #     BuildType: RelWithDebInfo
       #
-      # ${{ if or(parameters.fullCI, eq(variables['Build.Reason'], 'Schedule')) }}:
-      #   macOS 14 Debug:
-      #     imageName: 'macOS-14'
+      # ${{ if or(parameters.fullCI, eq(variables['Build.Reason'], 'Schedule'), in(parameters.targets, 'all', 'macos')) }}:
+      #   macOS 15 Debug:
+      #     imageName: 'macOS-15'
       #     Compiler: clang
       #     BuildType: Debug
-||||||| 57878ff8786
-      # macOS 14
-      ${{ if or(parameters.fullCI, eq(variables['Build.Reason'], 'Schedule')) }}:
-        macOS 14 RelWithDebInfo:
-          imageName: 'macOS-14'
-          Compiler: clang
-          BuildType: RelWithDebInfo
-
-      ${{ if or(parameters.fullCI, eq(variables['Build.Reason'], 'Schedule')) }}:
-        macOS 14 Debug:
-          imageName: 'macOS-14'
-          Compiler: clang
-          BuildType: Debug
-=======
-      # macOS 15
-      ${{ if or(parameters.fullCI, eq(variables['Build.Reason'], 'Schedule'), in(parameters.targets, 'all', 'macos')) }}:
-        macOS 15 RelWithDebInfo:
-          imageName: 'macOS-15'
-          Compiler: clang
-          BuildType: RelWithDebInfo
-
-      ${{ if or(parameters.fullCI, eq(variables['Build.Reason'], 'Schedule'), in(parameters.targets, 'all', 'macos')) }}:
-        macOS 15 Debug:
-          imageName: 'macOS-15'
-          Compiler: clang
-          BuildType: Debug
->>>>>>> ps/release-8.4.13-13
 
 
       # clang-14 and newer compilers

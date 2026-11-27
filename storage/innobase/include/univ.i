@@ -56,13 +56,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #define INNODB_VERSION_BUGFIX MYSQL_VERSION_PATCH
 
 #ifndef PERCONA_INNODB_VERSION
-<<<<<<< HEAD
-#define PERCONA_INNODB_VERSION 12
-||||||| 57878ff8786
-#define PERCONA_INNODB_VERSION 11
-=======
 #define PERCONA_INNODB_VERSION 13
->>>>>>> ps/release-8.4.13-13
 #endif
 
 /* The following is the InnoDB version as shown in
