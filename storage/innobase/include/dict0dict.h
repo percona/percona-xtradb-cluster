@@ -52,7 +52,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "row0types.h"
 #include "sql/dd/object_id.h"
 #include "sql/dd/types/init_mode.h"  // dict_init_mode_t
-#include "srv0mon.h" /* for dict0dict.ic */
+#include "srv0mon.h"                 /* for dict0dict.ic */
 #include "sync0rw.h"
 #include "trx0types.h"
 #include "univ.i"
@@ -302,24 +302,35 @@ void dict_table_change_id_in_cache(
 /** Removes a foreign constraint struct from the dictionary cache. */
 void dict_foreign_remove_from_cache(
     dict_foreign_t *foreign); /*!< in, own: foreign constraint */
-/** Adds a foreign key constraint object to the dictionary cache. May free
- the object if there already is an object with the same identifier in.
- At least one of foreign table or referenced table must already be in
- the dictionary cache!
- @return DB_SUCCESS or error code */
-[[nodiscard]] dberr_t dict_foreign_add_to_cache(
-    dict_foreign_t *foreign,
-    /*!< in, own: foreign key constraint */
-    const char **col_names,
-    /*!< in: column names, or NULL to use
-    foreign->foreign_table->col_names */
-    bool check_charsets,
-    /*!< in: whether to check charset
-    compatibility */
-    bool can_free_fk,
-    /*!< in: whether free existing FK */
-    dict_err_ignore_t ignore_err);
-/*!< in: error to be ignored */
+/**
+Adds a foreign key constraint to the dictionary cache.
+
+If a constraint with the same identifier is already cached, this function
+can free @p foreign. At least one of the foreign or referenced tables must
+already be in the dictionary cache.
+
+@param[in,out] foreign           Foreign key constraint to cache. Ownership
+                                  remains with the caller only if it is not
+                                  adopted or freed by this function.
+@param[in]     col_names         Column names, or nullptr to use the foreign
+                                  table's column names.
+@param[in]     check_charsets    Whether to verify character-set compatibility.
+@param[in]     can_free_fk       Whether an existing foreign key may be freed.
+@param[in]     ignore_err        Errors to ignore while adding the constraint.
+@param[in]     skip_referenced   Whether to avoid registering the constraint
+                                  in the referenced table's referenced set and
+                                  to avoid preventing that table's eviction.
+                                  COPY ALTER uses this while the referenced
+                                  table may be concurrently opened.
+
+@return DB_SUCCESS on success, or an error code on failure.
+*/
+[[nodiscard]] dberr_t dict_foreign_add_to_cache(dict_foreign_t *foreign,
+                                                const char **col_names,
+                                                bool check_charsets,
+                                                bool can_free_fk,
+                                                dict_err_ignore_t ignore_err,
+                                                bool skip_referenced = false);
 /** Checks if a table is referenced by foreign keys.
  @return true if table is referenced by a foreign key */
 [[nodiscard]] bool dict_table_is_referenced_by_foreign_key(
@@ -1669,9 +1680,9 @@ extern bool dict_upgrade_zip_dict_missing;
 @param[out]	dict_id		zip_dict id
 @retval	DB_SUCCESS		if OK
 @retval	DB_RECORD_NOT_FOUND	if not found */
-[[nodiscard]]
-dberr_t dict_get_dictionary_id_by_key(table_id_t table_id, ulint column_pos,
-                                      ulint *dict_id);
+[[nodiscard]] dberr_t dict_get_dictionary_id_by_key(table_id_t table_id,
+                                                    ulint column_pos,
+                                                    ulint *dict_id);
 
 /** Get compression dictionary info (name and data) for the given id.
 Allocates memory in name->str and data->str on success.
@@ -1683,10 +1694,10 @@ Must be freed with mem_free().
 @param[out]	data_len	dictionary data length
 @retval	DB_SUCCESS		if OK
 @retval	DB_RECORD_NOT_FOUND	if not found */
-[[nodiscard]]
-dberr_t dict_get_dictionary_info_by_id(ulint dict_id, char **name,
-                                       ulint *name_len, char **data,
-                                       ulint *data_len);
+[[nodiscard]] dberr_t dict_get_dictionary_info_by_id(ulint dict_id, char **name,
+                                                     ulint *name_len,
+                                                     char **data,
+                                                     ulint *data_len);
 
 /** Detect if Percona Server 5.7 mysql database has encrypted InnoDB tables.
 This can happen if Percona Server is bootstrapped with
