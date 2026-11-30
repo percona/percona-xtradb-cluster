@@ -21,9 +21,6 @@
 --let $error_log = $MYSQLTEST_VARDIR/log/mysqld.1.err
 
 --connection node_1
-CALL mtr.add_suppression("Setting parameter 'socket.ssl_reload' to '1' failed");
-CALL mtr.add_suppression("Set options returned");
-CALL mtr.add_suppression("Galera TLS was reloaded from the files it was started with");
 
 # 1. Restart node #1 with the SSL files placed in a writable location.
 #    Galera SSL is configured from them by pxc_encrypt_cluster_traffic.
@@ -43,6 +40,12 @@ CALL mtr.add_suppression("Galera TLS was reloaded from the files it was started 
 --source include/wait_condition.inc
 --let $wait_condition = SELECT VARIABLE_VALUE = 2 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_cluster_size'
 --source include/wait_condition.inc
+
+# Add suppressions only now: if node #1 rejoined through SST, suppressions
+# added before the restart would have been replaced with node #2's data.
+CALL mtr.add_suppression("Setting parameter 'socket.ssl_reload' to '1' failed");
+CALL mtr.add_suppression("Set options returned");
+CALL mtr.add_suppression("Galera TLS was reloaded from the files it was started with");
 
 SELECT @@global.pxc_encrypt_cluster_traffic;
 
@@ -127,7 +130,8 @@ ALTER INSTANCE RELOAD TLS;
 --source include/assert_grep.inc
 
 # 5. wsrep_provider=none: channel mysql_main reloads mysql_main only,
-#    the explicit wsrep channels fail
+#    the explicit wsrep channels fail. mysql_main_and_wsrep fails before
+#    reloading mysql_main, so nothing is reloaded.
 
 --source include/shutdown_mysqld.inc
 --let $do_not_echo_parameters = 1
@@ -145,7 +149,6 @@ ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main;
 --error ER_DA_SSL_LIBRARY_ERROR
 ALTER INSTANCE RELOAD TLS FOR CHANNEL wsrep;
 
-# mysql_main is reloaded, wsrep fails
 --error ER_DA_SSL_LIBRARY_ERROR
 ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main_and_wsrep;
 
@@ -166,3 +169,7 @@ ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main_and_wsrep;
 --remove_file $ssl_ca
 --remove_file $ssl_cert
 --remove_file $ssl_key
+
+# Node #1 was started by this test with its own parameters. Restart both
+# nodes before the next test, so that it does not inherit them.
+--source include/force_restart.inc

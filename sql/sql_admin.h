@@ -427,6 +427,13 @@ class Sql_cmd_alter_instance : public Sql_cmd {
   enum_sql_command sql_command_code() const override {
     return SQLCOM_ALTER_INSTANCE;
   }
+#ifdef WITH_WSREP
+  /** ALTER INSTANCE RELOAD TLS, with or without NO ROLLBACK ON ERROR. */
+  bool is_reload_tls() const {
+    return alter_instance_action == ALTER_INSTANCE_RELOAD_TLS ||
+           alter_instance_action == ALTER_INSTANCE_RELOAD_TLS_ROLLBACK_ON_ERROR;
+  }
+#endif /* WITH_WSREP */
 };
 
 /**
