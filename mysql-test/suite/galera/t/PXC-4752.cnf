@@ -1,0 +1,7 @@
+!include ../galera_2nodes.cnf
+
+[mysqld.2]
+wsrep_applier_threads=4
+# Each write set from one session depends on the one before it, so only one
+# applier thread reaches the debug sync point (see PXC-4752.test).
+wsrep_provider_options='cert.optimistic_pa=no;base_port=@mysqld.2.#galera_port;@ENV.WSREP_PROVIDER_TIMEOUTS'

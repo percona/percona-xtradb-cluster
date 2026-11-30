@@ -1,0 +1,209 @@
+#
+# PXC-4752 - inaccurate wsrep_local_recv_queue in multiple applier threads
+#
+# wsrep_local_recv_queue is documented as "the number of write sets waiting to
+# be applied". It used to show only the number of write sets in the GCS
+# receive queue. A write set that an applier thread had already taken from the
+# queue, but had not finished applying, was not counted. With 4 applier
+# threads and 7 write sets not yet applied, the variable showed 3; with 1 write
+# set it showed 0.
+#
+# The fix counts both: write sets in the queue plus write sets being applied.
+# wsrep_local_recv_queue_max, wsrep_local_recv_queue_min and
+# wsrep_local_recv_queue_avg use the same count, so they are checked too.
+#
+# The test stops one applier thread at the debug sync point in wsrep_apply_cb.
+# All write sets come from one session on node 1, so with
+# cert.optimistic_pa=no (set for node 2 in PXC-4752.cnf) each write set
+# depends on the one before it. The other applier threads each take one write
+# set from the queue and wait in the apply monitor for the stopped one. Only
+# one thread waits at the debug sync point, so one SIGNAL in step 4 is enough
+# to let all of them continue.
+#
+# A write set held by an applier thread, at the debug sync point or in the
+# apply monitor, has been taken from the queue and has not been applied yet.
+# The test checks that it is still counted.
+#
+# The checks wait for the total. How the write sets are split between "being
+# applied" and "still in the queue" depends on timing, and only the total is
+# what the fix changes.
+#
+# The checks use ">=" rather than "=". While all applier threads are busy,
+# nothing leaves the queue, so any other message that reaches node 2's receive queue
+# (for example a commit cut message) adds 1 to the count and keeps it there.
+# The ">=" checks still fail without the fix (see the values in each step).
+# The "= 0" check in step 4, after the applier threads continue, makes sure
+# the count goes back to 0 and does not stay too high.
+#
+
+--source include/galera_cluster.inc
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+
+--connection node_1
+CREATE TABLE t1 (f1 INTEGER PRIMARY KEY) ENGINE=InnoDB;
+
+--connection node_2
+--let $wait_condition = SELECT COUNT(*) = 1 FROM information_schema.tables WHERE table_schema = 'test' AND table_name = 't1'
+--source include/wait_condition.inc
+
+SELECT @@wsrep_applier_threads;
+
+# Second connection to node 2, used for the checks. It must not wait for the
+# applier threads that the test stops.
+--connect node_2a, 127.0.0.1, root, , test, $NODE_MYPORT_2
+--connection node_2a
+SET SESSION wsrep_sync_wait = 0;
+
+--connection node_2
+SET SESSION wsrep_sync_wait = 0;
+
+# The CREATE TABLE write set is released a little after t1 becomes visible.
+--let $wait_condition = SELECT VARIABLE_VALUE = 0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_recv_queue'
+--source include/wait_condition.inc
+
+--echo # wsrep_local_recv_queue_min: The minimum length of the recv queue since
+--echo # the last FLUSH STATUS command.
+--echo # First FLUSH STATUS: nothing is queued or being applied, so the minimum
+--echo # is reset to 0 (or to 1 if a message arrived just then; it goes back to 0
+--echo # when that message is taken from the queue).
+--echo # wsrep_on=OFF keeps FLUSH STATUS from being replicated to node 1 (TOI),
+--echo # so only node 2 is reset. The provider statistics are still reset,
+--echo # because refresh_status() checks the global wsrep_on, not the session one.
+SET SESSION wsrep_on = OFF;
+FLUSH NO_WRITE_TO_BINLOG STATUS;
+SET SESSION wsrep_on = ON;
+--let $wait_condition = SELECT VARIABLE_VALUE = 0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_recv_queue_min'
+--source include/wait_condition.inc
+--echo wsrep_local_recv_queue_min after first FLUSH STATUS is 0
+
+SET GLOBAL DEBUG = "+d,sync.wsrep_apply_cb";
+
+--echo #
+--echo # 1. One write set, waiting in an applier thread at the debug sync point.
+--echo #    It has been received and not applied, so it must be counted, even
+--echo #    though the receive queue is empty. Without the fix: 0.
+--echo #
+--connection node_1
+INSERT INTO t1 VALUES (1);
+
+--connection node_2a
+SET SESSION DEBUG_SYNC = "now WAIT_FOR sync.wsrep_apply_cb_reached";
+
+--let $wait_condition = SELECT VARIABLE_VALUE >= 1 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_recv_queue'
+--source include/wait_condition.inc
+--let $recv_queue_ok = query_get_value(SELECT VARIABLE_VALUE >= 1 AS ok FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_recv_queue', ok, 1)
+--echo wsrep_local_recv_queue >= 1 : $recv_queue_ok
+
+--echo #
+--echo # 2. Six more write sets. Each depends on the one before it, so the other
+--echo #    3 applier threads take one each and wait in the apply monitor for
+--echo #    the stopped one; the other 3 stay in the receive queue. All 7 have
+--echo #    been received and none is applied. Without the fix: 3.
+--echo #
+--connection node_1
+INSERT INTO t1 VALUES (2);
+INSERT INTO t1 VALUES (3);
+INSERT INTO t1 VALUES (4);
+INSERT INTO t1 VALUES (5);
+INSERT INTO t1 VALUES (6);
+INSERT INTO t1 VALUES (7);
+
+--connection node_2a
+--let $wait_condition = SELECT VARIABLE_VALUE >= 7 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_recv_queue'
+--source include/wait_condition.inc
+--let $recv_queue_ok = query_get_value(SELECT VARIABLE_VALUE >= 7 AS ok FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_recv_queue', ok, 1)
+--echo wsrep_local_recv_queue >= 7 : $recv_queue_ok
+
+--echo # wsrep_local_recv_queue_max: The maximum length of the recv queue since
+--echo # the last FLUSH STATUS command.
+--echo # It uses the same count, so it must be at least 7. Without the fix: 3.
+--let $wait_condition = SELECT VARIABLE_VALUE >= 7 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_recv_queue_max'
+--source include/wait_condition.inc
+--let $recv_queue_max_ok = query_get_value(SELECT VARIABLE_VALUE >= 7 AS ok FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_recv_queue_max', ok, 1)
+--echo wsrep_local_recv_queue_max >= 7 : $recv_queue_max_ok
+
+--echo # wsrep_local_recv_queue_min: The minimum length of the recv queue since
+--echo # the last FLUSH STATUS command.
+--echo # Second FLUSH STATUS: it resets the minimum and the maximum to the
+--echo # current length, and the average to 0. The 7 write sets are still not
+--echo # applied, and none can be applied while the applier threads wait, so the
+--echo # minimum, 0 since the first FLUSH STATUS, must now be at least 7.
+--echo # Without the fix: 3. wsrep_on=OFF also keeps this FLUSH STATUS from
+--echo # waiting, in TOI, for the applier threads that the test stopped.
+SET SESSION wsrep_on = OFF;
+FLUSH NO_WRITE_TO_BINLOG STATUS;
+SET SESSION wsrep_on = ON;
+--let $recv_queue_min_ok = query_get_value(SELECT VARIABLE_VALUE >= 7 AS ok FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_recv_queue_min', ok, 1)
+--echo wsrep_local_recv_queue_min >= 7 after second FLUSH STATUS : $recv_queue_min_ok
+
+--echo #
+--echo # 3. Three more write sets, after the second FLUSH STATUS. All 4 applier
+--echo #    threads are still busy, so all 3 stay in the receive queue.
+--echo #
+--connection node_1
+INSERT INTO t1 VALUES (8);
+INSERT INTO t1 VALUES (9);
+INSERT INTO t1 VALUES (10);
+
+--connection node_2a
+--let $wait_condition = SELECT VARIABLE_VALUE >= 10 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_recv_queue'
+--source include/wait_condition.inc
+--let $recv_queue_ok = query_get_value(SELECT VARIABLE_VALUE >= 10 AS ok FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_recv_queue', ok, 1)
+--echo wsrep_local_recv_queue >= 10 : $recv_queue_ok
+
+--echo # wsrep_local_recv_queue_max: The maximum length of the recv queue since
+--echo # the last FLUSH STATUS command.
+--echo # The second FLUSH STATUS set it to 7. Each new write set raises the
+--echo # length by 1, to 8, 9 and 10, so the maximum must be at least 10.
+--echo # Without the fix: 6.
+--let $recv_queue_max_ok = query_get_value(SELECT VARIABLE_VALUE >= 10 AS ok FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_recv_queue_max', ok, 1)
+--echo wsrep_local_recv_queue_max >= 10 after second FLUSH STATUS : $recv_queue_max_ok
+
+--echo # wsrep_local_recv_queue_avg: The average length of the recv queue since
+--echo # the last FLUSH STATUS command.
+--echo # Each time something is added to the receive queue, the length just
+--echo # before it is added is recorded. The 3 new write sets saw 7, 8 and 9, so
+--echo # the average is 8. Every other message that arrived also saw at least 7,
+--echo # so the average must be at least 7. Without the fix: 3, 4 and 5,
+--echo # average 4.
+--let $recv_queue_avg_ok = query_get_value(SELECT VARIABLE_VALUE >= 7 AS ok FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_recv_queue_avg', ok, 1)
+--echo wsrep_local_recv_queue_avg >= 7 : $recv_queue_avg_ok
+
+--echo #
+--echo # 4. Let the stopped applier thread continue. The debug sync point is
+--echo #    switched off first, so no other thread stops there. All 10 write sets
+--echo #    are applied and the count goes back to 0. This checks that write sets being applied
+--echo #    are removed from the count when they are done.
+--echo #
+--connection node_2
+SET GLOBAL DEBUG = "-d,sync.wsrep_apply_cb";
+
+--connection node_2a
+SET DEBUG_SYNC = "now SIGNAL signal.wsrep_apply_cb";
+
+--let $wait_condition = SELECT COUNT(*) = 10 FROM t1
+--source include/wait_condition.inc
+SELECT COUNT(*) AS rows_applied FROM t1;
+
+--let $wait_condition = SELECT VARIABLE_VALUE = 0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_recv_queue'
+--source include/wait_condition.inc
+--echo wsrep_local_recv_queue is 0
+
+--echo # The minimum goes down to 0 as the write sets are applied.
+--let $wait_condition = SELECT VARIABLE_VALUE = 0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_recv_queue_min'
+--source include/wait_condition.inc
+--echo wsrep_local_recv_queue_min is 0
+
+--echo # The maximum keeps its highest value after all write sets are applied.
+--let $recv_queue_max_ok = query_get_value(SELECT VARIABLE_VALUE >= 10 AS ok FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_recv_queue_max', ok, 1)
+--echo wsrep_local_recv_queue_max >= 10 after all write sets are applied : $recv_queue_max_ok
+
+--connection node_2
+SET DEBUG_SYNC = "reset";
+SET SESSION wsrep_sync_wait = DEFAULT;
+
+--disconnect node_2a
+
+--connection node_1
+DROP TABLE t1;
