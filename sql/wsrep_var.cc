@@ -538,13 +538,25 @@ static void read_provider_ssl_settings(Wsrep_ssl_settings &settings) {
                        settings.cert);
 }
 
+static bool wsrep_provider_loaded() {
+  return wsrep_provider_set &&
+         Wsrep_server_state::instance().is_provider_loaded();
+}
+
+bool wsrep_check_ssl_reload(std::string &error) {
+  mysql_mutex_lock(&LOCK_global_system_variables);
+  const bool loaded = wsrep_provider_loaded();
+  mysql_mutex_unlock(&LOCK_global_system_variables);
+  if (!loaded) error = "wsrep provider is not loaded";
+  return !loaded;
+}
+
 bool wsrep_reload_ssl(std::string &error, Wsrep_ssl_settings &settings) {
   /* Same locking as SET GLOBAL wsrep_provider_options='socket.ssl_reload=1' */
   mysql_mutex_lock(&LOCK_global_system_variables);
 
   bool ret = false;
-  if (!wsrep_provider_set ||
-      !Wsrep_server_state::instance().is_provider_loaded()) {
+  if (!wsrep_provider_loaded()) {
     error = "wsrep provider is not loaded";
     ret = true;
   } else {

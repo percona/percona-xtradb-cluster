@@ -3800,6 +3800,15 @@ int mysql_execute_command(THD *thd, bool first_level) {
         !wsrep_tables_accessible_when_detached(all_tables) &&
         lex->sql_command != SQLCOM_SET_OPTION &&
         lex->sql_command != SQLCOM_SHUTDOWN &&
+        /*
+          ALTER INSTANCE RELOAD TLS changes no data and is local to the node.
+          It must work on a node that is not ready, for example to rotate
+          expired Galera certificates on a non-Primary node, as
+          SET GLOBAL wsrep_provider_options='socket.ssl_reload=1' does.
+        */
+        !(lex->sql_command == SQLCOM_ALTER_INSTANCE &&
+          down_cast<Sql_cmd_alter_instance *>(lex->m_sql_cmd)
+              ->is_reload_tls()) &&
         !(lex->sql_command == SQLCOM_SELECT && !all_tables) &&
         !wsrep_is_show_query(lex->sql_command)) {
       my_message(ER_UNKNOWN_COM_ERROR,

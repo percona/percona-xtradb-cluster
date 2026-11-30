@@ -66,6 +66,17 @@ struct Wsrep_ssl_settings {
 };
 
 /**
+  Check whether the wsrep provider SSL context can be reloaded, that is
+  whether a wsrep provider is loaded. Used to fail early, before any other
+  TLS channel is reloaded.
+
+  @param[out] error  error description on failure
+  @retval false  reload possible
+  @retval true   reload not possible
+*/
+extern bool wsrep_check_ssl_reload(std::string &error);
+
+/**
   Reload wsrep provider SSL context, equivalent of
   SET GLOBAL wsrep_provider_options='socket.ssl_reload=1'.
 
