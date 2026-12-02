@@ -34,7 +34,7 @@ DELIMITER ;
 
 -->closesession abort
 
--->wait_for 6	SELECT COUNT(*) FROM performance_schema.processlist 
+-->wait_for 7	SELECT COUNT(*) FROM performance_schema.processlist 
 -->sleep 0.2
 
 -->stmtadmin list_clients

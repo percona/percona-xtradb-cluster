@@ -45,6 +45,7 @@ SET(TESTS
   mem0mem
   os0file
   os0thread-create
+  rem0rec
   srv0conc
   sync0rw
   ut0bitset
@@ -55,6 +56,7 @@ SET(TESTS
   ut0new
   ut0rbt
   ut0rnd
+  ut0stateful_latching_rules
 )
 
 # Treat warnings as errors on MSVC for InnoDB's unittests
