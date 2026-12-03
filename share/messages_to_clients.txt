@@ -11113,13 +11113,6 @@ ER_DYNAMIC_ROLE
 ER_LOG_NAME_NOT_MATCHING_SEC_LOG_PATH_CLIENT
   eng "The --secure-file-path is configured, %s must be set accordingly."
 #
-# Keep PXC messages after PS messages, to ensure that error numnbers are
-# consistent with PS.
-#
-ER_PXC_GR_INIT
-  eng "%s"
-
-#
 # End of Percona Server 8.0 client messages
 #
 
@@ -11171,6 +11164,18 @@ start-error-number 7100
 #
 
 
+
+#
+# Start of Percona XtraDB Cluster 8.4/9.7 error messages to be sent to client
+#
+#
+# Keep PXC messages after PS messages, to ensure that error numbers are
+# consistent with PS.
+#
+
+start-error-number 7600
+ER_PXC_GR_INIT
+  eng "%s"
 
 #
 # Start of MyRocks specific messages to be sent to client
