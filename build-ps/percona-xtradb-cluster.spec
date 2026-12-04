@@ -1035,6 +1035,11 @@ mv $RBR%{_libdir} $RPM_BUILD_DIR/%{_libdir}
 
 ##############################################################################
 %install
+# Disable core dumps for the whole %%install script.
+# Only EL8 is affected (older dwz/debugedit), so keep core dumps elsewhere.
+%if 0%{?rhel} == 8
+ulimit -c 0
+%endif
 
 %if 0%{?rhel} == 9 || 0%{?amzn} == 2023 || 0%{?rhel} == 10
     sed -i 's/python2$/python3/' scripts/pyclustercheck.py.in
