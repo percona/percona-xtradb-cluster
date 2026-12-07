@@ -233,7 +233,6 @@ extern bool wsrep_prepare_key_for_innodb(const uchar *cache_key,
                                          wsrep_buf_t *key, size_t *key_len);
 #endif /* WITH_WSREP */
 
-
 #include "os0enc.h"
 #include "os0file.h"
 
