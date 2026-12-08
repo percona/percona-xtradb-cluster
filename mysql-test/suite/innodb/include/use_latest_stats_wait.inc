@@ -33,7 +33,11 @@
 #   for. Default 30. The test fails when the limit is reached.
 #
 # $stats_updated_round_timeout
-#   Seconds to wait for one recalculation. Default 10.
+#   Seconds to wait for one recalculation. Default 30. Keep it well
+#   above the 10 seconds between two runs of the background thread
+#   (MIN_RECALC_INTERVAL): a wait that times out just as the thread
+#   reaches the sync point leaves reached_completed_stats_update
+#   signalled after the loop.
 #
 # Both limits are reset to their defaults after each use.
 
@@ -42,7 +46,7 @@ if ($stats_updated_max_rounds)
 {
   --let $_stats_updated_rounds = $stats_updated_max_rounds
 }
---let $_stats_updated_timeout = 10
+--let $_stats_updated_timeout = 30
 if ($stats_updated_round_timeout)
 {
   --let $_stats_updated_timeout = $stats_updated_round_timeout
