@@ -1,0 +1,43 @@
+CREATE TABLE t1 (id INT PRIMARY KEY, k INT, KEY k_idx (k)) ENGINE=InnoDB;
+INSERT INTO t1 VALUES (1, 10), (9, 20), (4, 30);
+SET SESSION wsrep_sync_wait = 0;
+SET SESSION wsrep_sync_wait = 0;
+SET SESSION wsrep_sync_wait = 0;
+# A: replace the row with k = 20, stop after certification
+START TRANSACTION;
+DELETE FROM t1 WHERE k = 20;
+INSERT INTO t1 VALUES (5, 20);
+SET GLOBAL wsrep_provider_options = 'dbug=d,commit_monitor_master_enter_sync';
+SET GLOBAL wsrep_provider_options = 'dbug=d,apply_monitor_slave_enter_sync';
+COMMIT;
+SET SESSION wsrep_on = 0;
+SET SESSION wsrep_on = 1;
+SET GLOBAL wsrep_provider_options = 'dbug=';
+SET SESSION wsrep_on = 0;
+SET SESSION wsrep_on = 1;
+SET GLOBAL wsrep_provider_options = 'dbug=';
+# AP: node_2 inserts in front of the new record; the applier on node_1 waits for A
+INSERT INTO t1 VALUES (3, 15);
+SET GLOBAL wsrep_provider_options = 'signal=apply_monitor_slave_enter_sync';
+# B: waits for a next-key lock on the record inserted by A
+SET SESSION wsrep_sync_wait = 0;
+START TRANSACTION;
+DELETE FROM t1 WHERE k = 20;
+# Release A
+SET GLOBAL wsrep_provider_options = 'signal=commit_monitor_master_enter_sync';
+# The applier must abort B and apply the INSERT
+# B was aborted, either in the DELETE or after it
+COMMIT;
+SELECT id, k FROM t1 ORDER BY id;
+id	k
+1	10
+3	15
+4	30
+5	20
+SELECT id, k FROM t1 ORDER BY id;
+id	k
+1	10
+3	15
+4	30
+5	20
+DROP TABLE t1;
