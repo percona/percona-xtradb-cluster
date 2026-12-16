@@ -438,6 +438,9 @@ Requires:             policycoreutils
 Requires:             curl, nmap, nc
 %if 0%{?rhel} >= 8 || 0%{?amzn} == 2023
 Requires:	      percona-telemetry-agent
+# pyclustercheck runs under python3 and imports the MySQLdb module,
+# which rpm's shebang-based dependency generator cannot detect
+Recommends:           python3-mysqlclient
 %endif
 Requires(pre):        policycoreutils
 Requires(post):       policycoreutils
@@ -1035,10 +1038,6 @@ mv $RBR%{_libdir} $RPM_BUILD_DIR/%{_libdir}
 
 ##############################################################################
 %install
-
-%if 0%{?rhel} == 9 || 0%{?amzn} == 2023 || 0%{?rhel} == 10
-    sed -i 's/python2$/python3/' scripts/pyclustercheck.py.in
-%endif
 
 %ifarch x86_64
   %if 0%{?compatlib}
