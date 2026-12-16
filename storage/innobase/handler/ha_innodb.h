@@ -725,7 +725,7 @@ class ha_innobase : public handler {
   uchar *m_upd_buf;
 
   /** the size of upd_buf in bytes */
-  ulint m_upd_buf_size;
+  size_t m_upd_buf_size;
 
   /** Flags that specify the handler instance (table) capability. */
   Table_flags m_int_table_flags;
@@ -1422,10 +1422,9 @@ will be closed before the index creation/drop.
 @param[in,out]	share		share structure where index translation table
                                 will be constructed in.
 @return true if index translation table built successfully */
-[[nodiscard]]
-bool innobase_build_index_translation(const TABLE *table,
-                                      dict_table_t *ib_table,
-                                      INNOBASE_SHARE *share);
+[[nodiscard]] bool innobase_build_index_translation(const TABLE *table,
+                                                    dict_table_t *ib_table,
+                                                    INNOBASE_SHARE *share);
 
 uint innodb_force_index_records_in_range(THD *thd);
 uint innodb_records_in_range(THD *thd);

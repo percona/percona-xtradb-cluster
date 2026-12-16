@@ -9,6 +9,7 @@ user	host	db	command	state	info
 event_scheduler	localhost	NULL	Daemon	Waiting on empty queue	NULL
 root	localhost	test	Query	executing	SELECT `user`,`host`,`db`,`command`,`state`,`info` FROM performance_schema.processlist WHERE `state` != 'cleaning up' ORDER BY user, state ASC
 system user		NULL	Connect		DELETE FROM mysql.wsrep_cluster_members
+system user		NULL	Daemon	Suspending	NULL
 system user		NULL	Sleep	wsrep: aborter idle	NULL
 RUN create procedure test.get_stuck()
 begin
@@ -2034,5 +2035,6 @@ user	host	db	command	state	info
 event_scheduler	localhost	NULL	Daemon	Waiting on empty queue	NULL
 root	localhost	test	Query	executing	SELECT `user`,`host`,`db`,`command`,`state`,`info` FROM performance_schema.processlist WHERE `state` != 'cleaning up' ORDER BY user, state ASC
 system user		NULL	Connect		DELETE FROM mysql.wsrep_cluster_members
+system user		NULL	Daemon	Suspending	NULL
 system user		NULL	Sleep	wsrep: aborter idle	NULL
 drop procedure test.get_stuck;

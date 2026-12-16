@@ -928,7 +928,6 @@ static PSI_file_info all_innodb_files[] = {
     PSI_KEY(innodb_tablespace_open_file, 0, 0, PSI_DOCUMENT_ME),
     PSI_KEY(innodb_data_file, 0, 0, PSI_DOCUMENT_ME),
     PSI_KEY(innodb_log_file, 0, 0, PSI_DOCUMENT_ME),
-    PSI_KEY(innodb_bmp_file, 0, 0, PSI_DOCUMENT_ME),
     PSI_KEY(innodb_temp_file, 0, 0, PSI_DOCUMENT_ME),
     PSI_KEY(innodb_arch_file, 0, 0, PSI_DOCUMENT_ME),
     PSI_KEY(innodb_clone_file, 0, 0, PSI_DOCUMENT_ME),
@@ -5936,8 +5935,9 @@ static int innodb_init(void *p) {
       HTON_SUPPORTS_ATOMIC_DDL | HTON_CAN_RECREATE |
       HTON_SUPPORTS_SECONDARY_ENGINE | HTON_SUPPORTS_TABLE_ENCRYPTION |
       HTON_SUPPORTS_GENERATED_INVISIBLE_PK | HTON_SUPPORTS_BULK_LOAD |
-  // TODO(WL9440): to be enabled when distance scan is implemented in innodb.
-  //| HTON_SUPPORTS_DISTANCE_SCAN;
+      // TODO(WL9440): to be enabled when distance scan is implemented in
+      // innodb.
+      //| HTON_SUPPORTS_DISTANCE_SCAN;
       HTON_SUPPORTS_ONLINE_BACKUPS | HTON_SUPPORTS_COMPRESSED_COLUMNS;
 #ifdef WITH_WSREP
   innobase_hton->flags |= HTON_WSREP_REPLICATION;
@@ -8323,10 +8323,9 @@ int ha_innobase::open(const char *name, int, uint open_flags,
                   table->s->table_name.str);
     }
 
-    /* Allow an open because a proper DISCARD should have set
-    all the flags and index root page numbers to FIL_NULL that
-    should prevent any DML from running but it should allow DDL
-    operations. */
+    /* Allow opening a discarded table so DDL such as IMPORT can run. DML
+    checks the discarded state and does not access the unavailable
+    tablespace. */
     no_tablespace = false;
 
   } else if (ib_table->ibd_file_missing) {
@@ -10840,7 +10839,7 @@ static dberr_t calc_row_difference(
     TABLE *table,             /*!< in: table in MySQL data
                               dictionary */
     uchar *upd_buff,          /*!< in: buffer to use */
-    ulint buff_len,           /*!< in: buffer length */
+    size_t buff_len,          /*!< in: buffer length */
     row_prebuilt_t *prebuilt, /*!< in: InnoDB prebuilt struct */
     THD *thd)                 /*!< in: user thread */
 {
@@ -11320,6 +11319,21 @@ int ha_innobase::update_row(const uchar *old_row, uchar *new_row) {
 
     m_upd_buf_size =
         table->s->reclength + table->s->max_key_length + MAX_REF_PARTS * 3;
+
+    /*
+      Reserve an extra packed value for every virtual column.
+      calc_row_difference() may retain both new and old values for indexed
+      virtual columns, including columns indexed by an online rebuild.
+      The buffer is reused, so its capacity must also cover virtual columns
+      that become indexed after the initial allocation.
+    */
+    for (uint i = 0; i < table->s->fields; i++) {
+      Field *field = table->field[i];
+
+      if (innobase_is_v_fld(field)) {
+        m_upd_buf_size += field->pack_length();
+      }
+    }
 
     m_upd_buf = reinterpret_cast<uchar *>(
         my_malloc(PSI_INSTRUMENT_ME, m_upd_buf_size, MYF(MY_WME)));
@@ -15891,6 +15905,7 @@ int create_table_info_t::create_table(const dd::Table *dd_table,
   size_t stmt_len;
 
   DBUG_TRACE;
+  DEBUG_SYNC_C("before_copy_ddl_tmp_table_fk_inserted");
   assert(m_form->s->keys <= MAX_KEY);
 
   /* Check if dd table has hidden fts doc id index.
@@ -16286,6 +16301,9 @@ int innobase_basic_ddl::create_impl(THD *thd, const char *name, TABLE *form,
   error = info.create_table_update_dict();
 
   if (evictable && !(info.is_temp_table() || info.is_intrinsic_temp_table())) {
+    /* COPY ALTER test sync point: the table and its FK metadata are in
+    the dictionary cache, but detach() below has not yet made it evictable. */
+    DEBUG_SYNC_C("after_copy_ddl_tmp_table_fk_inserted");
     info.detach();
   }
 
@@ -23695,6 +23713,11 @@ static int validate_innodb_redo_log_encrypt(THD *thd, SYS_VAR *var, void *save,
     return (0);
   }
 
+  /* Complete a physical redo block boundary using the current setting. */
+  if (!srv_read_only_mode) {
+    log_encryption_write_dummy_barrier();
+  }
+
   /* If encryption is to be disabled. This will just make sure I/O doesn't
   write REDO encrypted from now on. */
   if (target == false) {
@@ -26390,11 +26413,11 @@ static const dfield_t *innobase_get_field_from_update_vector(
   return upd_field ? &upd_field->new_val : nullptr;
 }
 
-dfield_t *innobase_get_computed_value(mem_heap_t **compress_heap,
-    const dtuple_t *row, const dict_v_col_t *col, const dict_table_t *table,
-    mem_heap_t **local_heap, mem_heap_t *heap, THD *thd, TABLE *mysql_table,
-    const dict_field_t *ifield, const dict_table_t *old_table,
-    upd_t *row_update) {
+dfield_t *innobase_get_computed_value(
+    mem_heap_t **compress_heap, const dtuple_t *row, const dict_v_col_t *col,
+    const dict_table_t *table, mem_heap_t **local_heap, mem_heap_t *heap,
+    THD *thd, TABLE *mysql_table, const dict_field_t *ifield,
+    const dict_table_t *old_table, upd_t *row_update) {
   byte rec_buf1[REC_VERSION_56_MAX_INDEX_COL_LEN];
   byte rec_buf2[REC_VERSION_56_MAX_INDEX_COL_LEN];
   byte *mysql_rec;

@@ -46,7 +46,7 @@ Alias=mysqld.service
 ##
 
 Type=notify
-#TimeoutStartSec=300
+TimeoutStartSec=300
 # Setting this to true can break replication and the Type=notify settings
 # See also bind-address mysqld option.
 PrivateNetwork=false
@@ -113,6 +113,7 @@ KillSignal=SIGTERM
 # my.cnf contains unknown option
 Restart=on-abort
 RestartSec=5s
+RestartPreventExitStatus=SIGABRT
 
 UMask=007
 
