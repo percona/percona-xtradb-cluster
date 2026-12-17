@@ -37,7 +37,7 @@ class WsrepAsyncMonitorTest : public ::testing::Test {
 
 // Helper function to simulate processing a transaction
 void processThread(Wsrep_async_monitor &monitor, seqno_t seqno) {
-  monitor.enter(seqno);
+  EXPECT_TRUE(monitor.enter(seqno));
   // Simulate work by sleeping briefly
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   monitor.leave(seqno);
@@ -59,7 +59,7 @@ TEST_F(WsrepAsyncMonitorTest, LeaveSequenceNumberMismatch) {
   seqno_t seqno1 = 1;
   seqno_t seqno2 = 2;
   monitor.schedule(seqno1);
-  monitor.enter(seqno1);
+  EXPECT_TRUE(monitor.enter(seqno1));
 
   // Check if the queue is not empty
   ASSERT_TRUE(!monitor.is_empty());
@@ -77,7 +77,7 @@ TEST_F(WsrepAsyncMonitorTest, MultipleQueriesInSequence) {
 
   std::vector<int> processed_seqnos;
   auto transactionWorker = [&](seqno_t seqno, bool isDDL) {
-    monitor.enter(seqno);
+    EXPECT_TRUE(monitor.enter(seqno));
     processed_seqnos.push_back(seqno);
     if (isDDL) {
       // Simulate work by sleeping briefly
@@ -111,7 +111,7 @@ TEST_F(WsrepAsyncMonitorTest, Skip) {
 
   std::vector<int> processed_seqnos;
   auto transactionWorker = [&](seqno_t seqno, bool isDDL) {
-    monitor.enter(seqno);
+    EXPECT_TRUE(monitor.enter(seqno));
     processed_seqnos.push_back(seqno);
     if (isDDL) {
       // Simulate work by sleeping briefly
@@ -172,7 +172,7 @@ TEST_F(WsrepAsyncMonitorTest, SkipThenEnterTransaction) {
   std::mutex seqno_mutex;
 
   auto transactionWorker = [&](unsigned long seqno) {
-    monitor.enter(seqno);
+    EXPECT_TRUE(monitor.enter(seqno));
     // Dont process seqno 2
     if (seqno != 2) {
       std::lock_guard<std::mutex> lock(seqno_mutex);
@@ -204,7 +204,7 @@ TEST_F(WsrepAsyncMonitorTest, Concurrents) {
   std::mutex seqno_mutex;
 
   auto transactionWorker = [&](seqno_t seqno, bool isDDL) {
-    monitor.enter(seqno);
+    EXPECT_TRUE(monitor.enter(seqno));
     {
       std::lock_guard<std::mutex> lock(seqno_mutex);
       processed_seqnos.push_back(seqno);
@@ -230,5 +230,59 @@ TEST_F(WsrepAsyncMonitorTest, Concurrents) {
   t4.join();
 
   EXPECT_EQ(processed_seqnos, std::vector<seqno_t>({1, 2, 3, 4}));
+}
+
+// Test that a transaction which entered the monitor, but failed to get ordered
+// keeps its place and is able to enter again when it is retried
+TEST_F(WsrepAsyncMonitorTest, EnterAgainAfterFailedAttempt) {
+  monitor.schedule(1);
+  monitor.schedule(2);
+
+  std::vector<int> processed_seqnos;
+
+  // The first attempt fails. leave() is not called.
+  EXPECT_TRUE(monitor.enter(1));
+
+  std::thread t2([&]() {
+    EXPECT_TRUE(monitor.enter(2));
+    processed_seqnos.push_back(2);
+    monitor.leave(2);
+  });
+
+  // Give the other transaction the chance to overtake
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+  // The retry
+  EXPECT_TRUE(monitor.enter(1));
+  processed_seqnos.push_back(1);
+  monitor.leave(1);
+
+  t2.join();
+
+  EXPECT_EQ(processed_seqnos, std::vector<int>({1, 2}));
+  ASSERT_TRUE(monitor.is_empty());
+}
+
+// Test that cancel() wakes up the waiting transactions and that no transaction
+// is able to enter afterwards
+TEST_F(WsrepAsyncMonitorTest, Cancel) {
+  monitor.schedule(1);
+  monitor.schedule(2);
+  monitor.schedule(3);
+
+  // The transaction which is going to be given up
+  EXPECT_TRUE(monitor.enter(1));
+
+  std::thread t2([&]() { EXPECT_FALSE(monitor.enter(2)); });
+
+  // Let the other transaction wait
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+  monitor.cancel();
+  t2.join();
+
+  EXPECT_FALSE(monitor.enter(3));
+  // Not even the one which is at the front
+  EXPECT_FALSE(monitor.enter(1));
 }
 #endif /* WITH_WSREP */

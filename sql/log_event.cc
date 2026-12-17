@@ -11808,6 +11808,8 @@ static enum_tbl_map_status check_table_map(Relay_log_info const *rli,
         auto seqno = sw->sequence_number();
         assert(seqno > 0);
         wsrep_async_monitor->skip(seqno);
+        sw->set_wsrep_async_monitor_phase(
+            Slave_worker::Wsrep_async_monitor_phase::LEFT);
       }
     }
   }

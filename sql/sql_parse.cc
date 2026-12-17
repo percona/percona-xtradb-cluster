@@ -336,6 +336,8 @@ bool all_tables_not_ok(THD *thd, Table_ref *tables) {
         auto seqno = sw->sequence_number();
         assert(seqno > 0);
         wsrep_async_monitor->skip(seqno);
+        sw->set_wsrep_async_monitor_phase(
+            Slave_worker::Wsrep_async_monitor_phase::LEFT);
       }
     }
   }
@@ -444,6 +446,8 @@ inline bool check_database_filters(THD *thd, const char *db,
         auto seqno = sw->sequence_number();
         assert(seqno > 0);
         wsrep_async_monitor->skip(seqno);
+        sw->set_wsrep_async_monitor_phase(
+            Slave_worker::Wsrep_async_monitor_phase::LEFT);
       }
     }
   }

@@ -884,6 +884,32 @@ class Slave_worker : public Relay_log_info {
     return ptr_g->sequence_number;
   }
 
+#ifdef WITH_WSREP
+  /// How far the current group got in the async monitor
+  enum class Wsrep_async_monitor_phase {
+    /// No group is being processed
+    NONE,
+    /// The coordinator scheduled the group's seqno in the monitor, the worker
+    /// has not tried to enter the monitor yet
+    SCHEDULED,
+    /// The worker did not enter the monitor, because its thread was killed
+    /// (e.g. BF aborted)
+    BYPASSED,
+    /// The worker entered the monitor and has not left it yet
+    ENTERED,
+    /// The group does not hold its place in the monitor anymore: the
+    /// transaction was ordered in Galera and the worker left the monitor, or
+    /// the transaction was skipped (e.g. filtered out)
+    LEFT
+  };
+  Wsrep_async_monitor_phase get_wsrep_async_monitor_phase() const {
+    return m_wsrep_async_monitor_phase;
+  }
+  void set_wsrep_async_monitor_phase(Wsrep_async_monitor_phase state) {
+    m_wsrep_async_monitor_phase = state;
+  }
+#endif /* WITH_WSREP */
+
   /**
      Return true if replica-preserve-commit-order is enabled and an
      earlier transaction is waiting for a row-level lock held by this
@@ -935,6 +961,11 @@ class Slave_worker : public Relay_log_info {
   /// event processing, if yes, positions are not updated in the
   /// slave_worker_ends_group function
   bool m_flag_positions_committed = false;
+
+#ifdef WITH_WSREP
+  Wsrep_async_monitor_phase m_wsrep_async_monitor_phase =
+      Wsrep_async_monitor_phase::NONE;
+#endif /* WITH_WSREP */
 
   Slave_worker &operator=(const Slave_worker &info);
   Slave_worker(const Slave_worker &info);

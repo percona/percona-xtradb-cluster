@@ -78,6 +78,7 @@
 #include "thr_mutex.h"
 
 #ifdef WITH_WSREP
+#include "sql/wsrep_async_monitor.h"
 #include "wsrep_trans_observer.h"
 #endif /* WITH_WSREP */
 
@@ -1180,6 +1181,73 @@ void Slave_worker::slave_worker_ends_group(Log_event *ev, int error) {
     }
     m_flag_positions_committed = false;  // set to false for the next group
 
+#ifdef WITH_WSREP
+    /*
+      The group is done. Normally the worker has already left the async
+      monitor (or the group was skipped in it), see the LEFT case. The other
+      cases are rare: the group ended successfully, but its seqno still
+      occupies the monitor and it has to be removed, so it does not block the
+      groups which follow.
+    */
+    if (Wsrep_async_monitor *monitor = get_wsrep_async_monitor()) {
+      switch (m_wsrep_async_monitor_phase) {
+        case Wsrep_async_monitor_phase::ENTERED:
+          /*
+            The worker entered the monitor, so its seqno is at the head of
+            the queue and the groups which follow wait for it. The worker
+            leaves the monitor as soon as the transaction is ordered in
+            Galera (see thd_leave_async_monitor()). If the ordering fails,
+            the worker does not leave, so that it can enter again if the
+            transaction is retried.
+            Here the ordering failed, but the group ended successfully
+            anyway, without being retried. This happens when:
+            - the transaction was BF aborted after it had been replicated and
+              then it was replayed successfully. The replay is done by
+              a separate applier THD which commits the transaction in the
+              Galera order and bypasses the async monitor, and the worker's
+              THD does not run the commit hooks again, so nobody leaves the
+              monitor on behalf of the worker,
+            - the error was ignored (e.g. by replica_skip_errors).
+            The seqno is at the head of the queue, so the worker leaves the
+            monitor now.
+          */
+          monitor->leave(ptr_g->sequence_number);
+          break;
+        case Wsrep_async_monitor_phase::BYPASSED:
+          /*
+            The worker's thread was killed (e.g. BF aborted) before it
+            entered the monitor, so it bypassed the monitor, and still the
+            group ended successfully (the resulting error was ignored, e.g.
+            by replica_skip_errors). The seqno is still scheduled, maybe
+            behind other seqnos, so it cannot leave the monitor. Skip it
+            instead.
+          */
+          monitor->skip(ptr_g->sequence_number);
+          break;
+        case Wsrep_async_monitor_phase::SCHEDULED:
+          /*
+            Every transaction either tries to enter the monitor or is
+            skipped in it (e.g. when it is filtered out), so the group can
+            only get here with a bug. Do not let the seqno block the groups
+            which follow anyway.
+          */
+          WSREP_ERROR(
+              "Replica worker %lu finished the transaction with sequence "
+              "number %lld, but it neither entered nor was skipped in the "
+              "async monitor. Skipping it.",
+              id, ptr_g->sequence_number);
+          assert(false);
+          monitor->skip(ptr_g->sequence_number);
+          break;
+        case Wsrep_async_monitor_phase::LEFT:
+          // The normal path, nothing to do.
+        case Wsrep_async_monitor_phase::NONE:
+          break;
+      }
+    }
+    m_wsrep_async_monitor_phase = Wsrep_async_monitor_phase::NONE;
+#endif /* WITH_WSREP */
+
     ptr_g->group_master_log_pos = get_group_master_log_pos();
     ptr_g->group_relay_log_pos = group_relay_log_pos;
     ptr_g->done.store(1);
@@ -1189,6 +1257,11 @@ void Slave_worker::slave_worker_ends_group(Log_event *ev, int error) {
     groups_done++;
 
   } else {
+#ifdef WITH_WSREP
+    // The group is given up. Unless the worker is stopping, the monitor is
+    // cancelled below.
+    m_wsrep_async_monitor_phase = Wsrep_async_monitor_phase::NONE;
+#endif /* WITH_WSREP */
     if (running_status != STOP_ACCEPTED) {
       // tagging as exiting so Coordinator won't be able synchronize with it
       mysql_mutex_lock(&jobs_lock);
@@ -1197,6 +1270,16 @@ void Slave_worker::slave_worker_ends_group(Log_event *ev, int error) {
 
       // Fatal error happens, it notifies the following transaction to rollback
       Commit_order_manager::wait_and_finish(info_thd, true);
+
+#ifdef WITH_WSREP
+      /*
+        The group is given up, so nothing that follows it can be ordered in
+        Galera. Wake up the workers waiting for their turn.
+      */
+      if (Wsrep_async_monitor *monitor = get_wsrep_async_monitor()) {
+        monitor->cancel();
+      }
+#endif /* WITH_WSREP */
 
       // Killing Coordinator to indicate eventual consistency error
       mysql_mutex_lock(&c_rli->info_thd->LOCK_thd_data);
@@ -1772,6 +1855,17 @@ int Slave_worker::slave_worker_exec_event(Log_event *ev) {
   set_future_event_relay_log_pos(ev->future_event_relay_log_pos);
   set_master_log_pos(static_cast<ulong>(ev->common_header->log_pos));
   set_gaq_index(ev->mts_group_idx);
+#ifdef WITH_WSREP
+  /*
+    The coordinator schedules the group's seqno in the async monitor when it
+    dispatches the GTID event. If the transaction is retried, the phase of
+    the group is kept.
+  */
+  if (is_any_gtid_event(ev) && get_wsrep_async_monitor() &&
+      m_wsrep_async_monitor_phase == Wsrep_async_monitor_phase::NONE) {
+    m_wsrep_async_monitor_phase = Wsrep_async_monitor_phase::SCHEDULED;
+  }
+#endif /* WITH_WSREP */
   ret = ev->do_apply_event_worker(this);
 
   DBUG_EXECUTE_IF("after_executed_write_rows_event", {

@@ -399,6 +399,8 @@ static inline void skip_statement(THD *thd) {
         auto seqno = sw->sequence_number();
         assert(seqno > 0);
         wsrep_async_monitor->skip(seqno);
+        sw->set_wsrep_async_monitor_phase(
+            Slave_worker::Wsrep_async_monitor_phase::LEFT);
       }
     }
   }

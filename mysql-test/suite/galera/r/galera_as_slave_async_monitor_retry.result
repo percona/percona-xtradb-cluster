@@ -1,0 +1,66 @@
+include/assert.inc [replica_parallel_workers > 1]
+include/assert.inc [replica_preserve_commit_order is ON]
+include/assert.inc [replica_transaction_retries > 0]
+SET SESSION wsrep_sync_wait = 0;
+START REPLICA USER = 'root';
+Warnings:
+Note	1759	Sending passwords in plain text without SSL/TLS is extremely insecure.
+CREATE TABLE t1 (a INT PRIMARY KEY, b INT, c INT);
+INSERT INTO t1 VALUES (1, 0, 0);
+#
+# A temporary failure while ordering the transaction in Galera
+# is followed by a successful retry.
+#
+SET GLOBAL debug = "+d,wsrep_before_prepare_before_async_monitor";
+UPDATE t1 SET b = 1 WHERE a = 1;
+SET DEBUG_SYNC = 'now WAIT_FOR wsrep_before_prepare_before_async_monitor.reached';
+SET GLOBAL debug = "-d,wsrep_before_prepare_before_async_monitor";
+UPDATE t1 SET c = 1 WHERE a = 1;
+SET DEBUG_SYNC = 'now SIGNAL wsrep_before_prepare_before_async_monitor.continue';
+include/assert.inc [The transaction was retried by the replica worker]
+SELECT * FROM t1;
+a	b	c
+1	1	0
+SELECT * FROM t1;
+a	b	c
+1	1	0
+INSERT INTO t1 VALUES (2, 0, 0);
+#
+# A transaction which cannot be retried stops the replica. Nothing that
+# follows it gets ordered in Galera before the replica stops.
+#
+SET DEBUG_SYNC = 'RESET';
+SET @saved_replica_transaction_retries = @@GLOBAL.replica_transaction_retries;
+SET GLOBAL replica_transaction_retries = 0;
+SET GLOBAL debug = "+d,wsrep_to_isolation_begin_before_async_monitor";
+SET GLOBAL debug = "+d,wsrep_before_prepare_before_async_monitor";
+# Adding debug point 'set_commit_parent_100' to @@GLOBAL.debug
+UPDATE t1 SET b = 2 WHERE a = 1;
+CREATE TABLE t2 (a INT PRIMARY KEY);
+# Removing debug point 'set_commit_parent_100' from @@GLOBAL.debug
+SET DEBUG_SYNC = 'now WAIT_FOR wsrep_to_isolation_begin_before_async_monitor.reached';
+SET DEBUG_SYNC = 'now WAIT_FOR wsrep_before_prepare_before_async_monitor.reached';
+SET GLOBAL debug = "-d,wsrep_to_isolation_begin_before_async_monitor";
+SET GLOBAL debug = "-d,wsrep_before_prepare_before_async_monitor";
+SET DEBUG_SYNC = 'now SIGNAL wsrep_to_isolation_begin_before_async_monitor.continue';
+UPDATE t1 SET c = 2 WHERE a = 1;
+include/rpl/wait_for_applier_error.inc [errno=1213, 3030 # ER_LOCK_DEADLOCK, ER_REPLICA_WORKER_STOPPED_PREVIOUS_THD_ERROR]
+include/assert.inc [DML failed with ER_LOCK_DEADLOCK]
+include/assert.inc [DDL failed with ER_REPLICA_WORKER_STOPPED_PREVIOUS_THD_ERROR]
+include/assert.inc [DML was BF-aborted]
+include/assert.inc [DDL was not executed on the replica]
+include/assert.inc [DDL was not replicated to the cluster]
+SET DEBUG_SYNC = 'RESET';
+STOP REPLICA;
+SET GLOBAL replica_transaction_retries = @saved_replica_transaction_retries;
+START REPLICA USER = 'root';
+Warnings:
+Note	1759	Sending passwords in plain text without SSL/TLS is extremely insecure.
+DROP TABLE t1, t2;
+SET DEBUG_SYNC = 'RESET';
+STOP REPLICA;
+RESET REPLICA ALL;
+CALL mtr.add_suppression("Pending to replicate MySQL GTID event");
+CALL mtr.add_suppression("Worker .* failed executing transaction");
+CALL mtr.add_suppression("The replica coordinator and worker threads are stopped");
+RESET BINARY LOGS AND GTIDS;

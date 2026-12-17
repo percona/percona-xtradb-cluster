@@ -1,0 +1,27 @@
+SET GLOBAL wsrep_provider_options = 'evs.inactive_timeout=PT100M; evs.suspect_timeout=PT1S';
+include/assert.inc [replica_parallel_workers > 1]
+include/assert.inc [replica_preserve_commit_order is ON]
+include/assert.inc [replica_transaction_retries > 0]
+START REPLICA USER = 'root';
+Warnings:
+Note	1759	Sending passwords in plain text without SSL/TLS is extremely insecure.
+CREATE TABLE t1 (f1 INT PRIMARY KEY, f2 TEXT);
+SET SESSION wsrep_sync_wait = 0;
+SET GLOBAL wsrep_provider_options = 'dbug=d,gcs_core_after_frag_send';
+INSERT INTO t1 VALUES (1, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+SET SESSION wsrep_on = 0;
+SET SESSION wsrep_on = 1;
+SET GLOBAL wsrep_provider_options = 'dbug=';
+Suspending node ...
+SET GLOBAL wsrep_provider_options = 'signal=gcs_core_after_frag_send';
+include/assert.inc [The transaction was retried by the replica worker]
+include/assert.inc [The replica worker was not BF-aborted]
+INSERT INTO t1 VALUES (2, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+Killing the suspended node ...
+# restart
+INSERT INTO t1 VALUES (3, "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
+DROP TABLE t1;
+STOP REPLICA;
+RESET REPLICA ALL;
+CALL mtr.add_suppression("Pending to replicate MySQL GTID event");
+RESET BINARY LOGS AND GTIDS;

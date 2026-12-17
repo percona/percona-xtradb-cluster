@@ -33,11 +33,24 @@ class Wsrep_async_monitor {
   // Method for main thread to add scheduled seqnos
   void schedule(seqno_t seqno);
 
-  // Method for both DDL and DML to enter the monitor
-  void enter(seqno_t seqno);
+  // Method for both DDL and DML to enter the monitor.
+  // Blocks until it is the turn of the given seqno.
+  // Returns true if the monitor was entered (or the seqno was skipped).
+  // Returns false if the monitor was cancelled. In such a case the caller
+  // must not order its transaction and must not call leave().
+  // A transaction which entered the monitor, but failed to get ordered may
+  // enter again with the same seqno (e.g. when it is retried), as long as
+  // leave() was not called.
+  [[nodiscard]] bool enter(seqno_t seqno);
 
-  // Method to be called after DDL/DML processing is complete
+  // Method to be called after DDL/DML has been ordered. It makes room for
+  // the next scheduled seqno.
   void leave(seqno_t seqno);
+
+  // Method to be called when a scheduled transaction is given up without
+  // being ordered. Nothing that follows it can be ordered anymore.
+  // All current and future enter() calls return false.
+  void cancel();
 
   // Method to skip a transaction that will not call enter() and leave()
   void skip(seqno_t seqno);
@@ -49,6 +62,7 @@ class Wsrep_async_monitor {
   unsigned long m_workers_count;
   std::mutex m_mutex;
   std::condition_variable m_cond;
+  bool m_cancelled{false};
   std::set<seqno_t> skipped_seqnos;      // Tracks skipped sequence numbers
   std::queue<seqno_t> scheduled_seqnos;  // Queue to track scheduled seqnos
 };

@@ -2983,33 +2983,47 @@ static void wsrep_RSU_end(THD *thd) {
   thd->disable_binlog_guard.reset();
 }
 
-void thd_enter_async_monitor(THD *thd) {
+bool thd_enter_async_monitor(THD *thd) {
   // Only replica worker threads are allowed to enter
-  if (thd->wsrep_applier) return;
+  if (thd->wsrep_applier) return true;
 
   if (thd->system_thread == SYSTEM_THREAD_SLAVE_WORKER) {
-    // If the thread is already killed, leave it to the caller to handle it.
-    if (thd->killed != THD::NOT_KILLED) {
-      return;
-    }
     Slave_worker *sw = dynamic_cast<Slave_worker *>(thd->rli_slave);
     // It should never happen. If this is SYSTEM_THREAD_SLAVE_WORKER, but it
     // is not wsrep applier, it has to be Slave_worker.
     assert(sw != nullptr);
+    // If the thread is already killed (which is the case for BF aborted
+    // thread as well), leave it to the caller to handle it. The thread keeps
+    // its place in the monitor, so it is able to enter when the transaction
+    // is retried.
+    if (thd->killed != THD::NOT_KILLED) {
+      if (sw && sw->get_wsrep_async_monitor_phase() ==
+                    Slave_worker::Wsrep_async_monitor_phase::SCHEDULED) {
+        sw->set_wsrep_async_monitor_phase(
+            Slave_worker::Wsrep_async_monitor_phase::BYPASSED);
+      }
+      return true;
+    }
     if (sw) {
       Wsrep_async_monitor *wsrep_async_monitor{sw->get_wsrep_async_monitor()};
       if (wsrep_async_monitor) {
         auto seqno = sw->sequence_number();
         assert(seqno > 0);
-        // TODO: If requied, we must set current_mutex and current_cond here
-        // i.e, thd->enter_cond();
-        wsrep_async_monitor->enter(seqno);
+        if (!wsrep_async_monitor->enter(seqno)) {
+          // One of the preceding transactions was given up. This one cannot
+          // be ordered before it.
+          my_error(ER_REPLICA_WORKER_STOPPED_PREVIOUS_THD_ERROR, MYF(0));
+          return false;
+        }
+        sw->set_wsrep_async_monitor_phase(
+            Slave_worker::Wsrep_async_monitor_phase::ENTERED);
       }
     }
   }
+  return true;
 }
 
-void thd_leave_async_monitor(THD *thd) {
+void thd_leave_async_monitor(THD *thd, bool ordered) {
   if (thd->wsrep_applier) return;
 
   if (thd->system_thread == SYSTEM_THREAD_SLAVE_WORKER) {
@@ -3017,13 +3031,21 @@ void thd_leave_async_monitor(THD *thd) {
     // It should never happen. If this is SYSTEM_THREAD_SLAVE_WORKER, but it
     // is not wsrep applier, it has to be Slave_worker.
     assert(sw != nullptr);
-    if (sw) {
+    // Nothing to do if the worker does not hold its place in the monitor
+    // (it did not enter or it has given up its place already). If the write
+    // set was not ordered, the worker keeps its place.
+    if (sw &&
+        sw->get_wsrep_async_monitor_phase() ==
+            Slave_worker::Wsrep_async_monitor_phase::ENTERED &&
+        ordered) {
       Wsrep_async_monitor *wsrep_async_monitor{sw->get_wsrep_async_monitor()};
       if (wsrep_async_monitor) {
         auto seqno = sw->sequence_number();
         assert(seqno > 0);
         wsrep_async_monitor->leave(seqno);
       }
+      sw->set_wsrep_async_monitor_phase(
+          Slave_worker::Wsrep_async_monitor_phase::LEFT);
     }
   }
 }
@@ -3182,7 +3204,9 @@ int wsrep_to_isolation_begin(THD *thd, const char *db_, const char *table_,
     assert(!debug_sync_set_action(thd, STRING_WITH_LEN(act)));
   });
 
-  thd_enter_async_monitor(thd);
+  if (!thd_enter_async_monitor(thd)) {
+    return -1;
+  }
 
   DEBUG_SYNC(thd, "wsrep_to_isolation_begin_before_replication");
 
@@ -3218,7 +3242,7 @@ int wsrep_to_isolation_begin(THD *thd, const char *db_, const char *table_,
     }
   }
 
-  thd_leave_async_monitor(thd);
+  thd_leave_async_monitor(thd, ret == 0);
 
   DEBUG_SYNC(thd, "wsrep_to_isolation_begin_after_replication");
 

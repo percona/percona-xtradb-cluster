@@ -441,8 +441,27 @@ extern PSI_thread_key key_THREAD_wsrep_post_rollbacker;
 extern PSI_file_key key_file_wsrep_gra_log;
 #endif /* HAVE_PSI_INTERFACE */
 
-void thd_enter_async_monitor(THD *thd);
-void thd_leave_async_monitor(THD *thd);
+/*
+  Wait until it is the turn of the replica worker's transaction to be ordered
+  in Galera. Threads which are not replica workers go on immediately.
+
+  @return false if the transaction must not be ordered in Galera, because one
+          of the preceding transactions was given up. The error is set.
+*/
+[[nodiscard]] bool thd_enter_async_monitor(THD *thd);
+
+/*
+  To be called after every attempt to order the transaction in Galera, also
+  when thd_enter_async_monitor() failed or did not wait.
+
+  @param ordered  true if the write set got its place in Galera ordering.
+                  Then the worker gives up its place in the async monitor, so
+                  the transactions which follow may be ordered. Otherwise the
+                  worker keeps its place: either the transaction is retried (or
+                  replayed) and ordered then, or the worker gives up and
+                  nothing that follows can be ordered.
+*/
+void thd_leave_async_monitor(THD *thd, bool ordered);
 
 class Alter_info;
 int wsrep_to_isolation_begin(THD *thd, const char *db_, const char *table_,

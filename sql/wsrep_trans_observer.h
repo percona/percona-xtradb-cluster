@@ -254,7 +254,9 @@ static inline int wsrep_before_prepare(THD *thd, bool all) {
     assert(!debug_sync_set_action(thd, STRING_WITH_LEN(act)));
   });
 
-  thd_enter_async_monitor(thd);
+  if (!thd_enter_async_monitor(thd)) {
+    DBUG_RETURN(1);
+  }
 
   if ((ret = thd->wsrep_cs().before_prepare()) == 0) {
     assert(!thd->wsrep_trx().ws_meta().gtid().is_undefined());
@@ -274,7 +276,12 @@ static inline int wsrep_before_prepare(THD *thd, bool all) {
       THD_STAGE_INFO(thd, stage_wsrep_write_set_replicated);
     }
   }
-  thd_leave_async_monitor(thd);
+  /* If the transaction failed, the worker keeps its place in the monitor, also
+  when the transaction is going to be replayed, as the replay may end with a
+  certification failure and the transaction is retried then. If it is
+  replayed successfully, the place is given up when the replica worker
+  finishes the transaction. */
+  thd_leave_async_monitor(thd, ret == 0);
   DBUG_RETURN(ret);
 }
 
@@ -307,7 +314,6 @@ static inline int wsrep_before_commit(THD *thd, bool all) {
   WSREP_DEBUG("wsrep_before_commit: %d, %lld", wsrep_is_real(thd, all),
               (long long)wsrep_thd_trx_seqno(thd));
   int ret = 0;
-  bool async_monitor_entered = false;
 
   if (!thd->wsrep_cs().transaction().ordered()) {
     /*
@@ -317,8 +323,9 @@ static inline int wsrep_before_commit(THD *thd, bool all) {
      wsrep_cs().before_commit().
      Enter the async monitor
     */
-    thd_enter_async_monitor(thd);
-    async_monitor_entered = true;
+    if (!thd_enter_async_monitor(thd)) {
+      DBUG_RETURN(1);
+    }
   }
   assert(wsrep_run_commit_hook(thd, all));
   if ((ret = thd->wsrep_cs().before_commit()) == 0) {
@@ -334,9 +341,12 @@ static inline int wsrep_before_commit(THD *thd, bool all) {
                    thd->wsrep_trx().ws_meta().gtid());
   }
 
-  if (async_monitor_entered) {
-    thd_leave_async_monitor(thd);
-  }
+  // On failure the worker keeps its place in the monitor, see
+  // wsrep_before_prepare(). It is safe to call it even if the monitor was not
+  // entered above (e.g. the transaction was ordered in wsrep_before_prepare()).
+  // Whether the worker holds its place in the monitor is tracked internally,
+  // so then the call does nothing.
+  thd_leave_async_monitor(thd, ret == 0);
 
   DBUG_RETURN(ret);
 }
@@ -581,8 +591,11 @@ static inline void wsrep_commit_empty(THD *thd, bool all) {
     async monitor there.`
     */
     if (thd->owned_gtid.sidno == 0) {
-      thd_enter_async_monitor(thd);
-      thd_leave_async_monitor(thd);
+      if (thd_enter_async_monitor(thd)) {
+        thd_leave_async_monitor(thd, true);
+      } else {
+        ret = 1;
+      }
     }
     /* The committing transaction was empty but it held some locks and
        got BF aborted. As there were no certified changes in the

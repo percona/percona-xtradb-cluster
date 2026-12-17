@@ -1,0 +1,179 @@
+#
+# A PXC node acting as an async replica with parallel workers orders the
+# replicated transactions in Galera through Wsrep_async_monitor.
+#
+# Check that the replica does not hang when a cluster node is evicted while
+# a replica worker is replicating its write set to the cluster.
+#
+# The change of the cluster membership interrupts the write set which is being
+# sent. The replica worker gets a temporary error then and has to be able to
+# retry the transaction.
+#
+# suite/galera/galera_2nodes_as_slave.cnf describes the setup of the nodes:
+# node_1 is the async source, node_2 is a PXC node and the async replica,
+# node_3 is a PXC node.
+#
+
+# The test uses the sync point of Galera library
+--source include/have_debug.inc
+--source include/have_log_bin.inc
+--source include/force_restart.inc
+
+#
+# As node #1 is not a Galera node, we connect to node #2 in order to run include/galera_cluster.inc
+#
+--connect node_2a, 127.0.0.1, root, , test, $NODE_MYPORT_2
+--source include/galera_cluster_master_slave.inc
+--disconnect node_2a
+
+--connect node_3, 127.0.0.1, root, , test, $NODE_MYPORT_3
+
+# Save original auto_increment_offset values.
+--let $node_1=node_2
+--let $node_2=node_3
+--source ../../galera/include/auto_increment_offset_save.inc
+
+# Let the cluster evict the unresponsive node quickly
+--connection node_2
+--let $wsrep_provider_options_node2 = `SELECT @@wsrep_provider_options`
+SET GLOBAL wsrep_provider_options = 'evs.inactive_timeout=PT100M; evs.suspect_timeout=PT1S';
+
+--let $assert_text = replica_parallel_workers > 1
+--let $assert_cond = "[SHOW VARIABLES LIKE "replica_parallel_workers", Value, 1]" > 1
+--source include/assert.inc
+
+--let $assert_text = replica_preserve_commit_order is ON
+--let $assert_cond = "[SHOW VARIABLES LIKE "replica_preserve_commit_order", Value, 1]" = "ON"
+--source include/assert.inc
+
+--let $assert_text = replica_transaction_retries > 0
+--let $assert_cond = "[SHOW VARIABLES LIKE "replica_transaction_retries", Value, 1]" > 0
+--source include/assert.inc
+
+--disable_query_log
+--eval CHANGE REPLICATION SOURCE TO SOURCE_HOST = '127.0.0.1', SOURCE_PORT = $NODE_MYPORT_1;
+--enable_query_log
+START REPLICA USER = 'root';
+
+--connection node_1
+CREATE TABLE t1 (f1 INT PRIMARY KEY, f2 TEXT);
+
+--connection node_2
+--let $wait_condition = SELECT COUNT(*) = 1 FROM information_schema.tables WHERE table_schema = "test" AND table_name = "t1"
+--source include/wait_condition.inc
+
+--connection node_3
+--let $wait_condition = SELECT COUNT(*) = 1 FROM information_schema.tables WHERE table_schema = "test" AND table_name = "t1"
+--source include/wait_condition.inc
+
+# The node is going to be killed and restarted later on
+--let $_server_id = `SELECT @@server_id`
+--let $_expect_file_name = $MYSQLTEST_VARDIR/tmp/mysqld.$_server_id.expect
+
+# The replica worker is going to be blocked inside the Galera library for
+# a while. Do not let the checks done from this connection wait for it.
+--connection node_2
+SET SESSION wsrep_sync_wait = 0;
+--let $retries_before = `SELECT COUNT_TRANSACTIONS_RETRIES FROM performance_schema.replication_applier_status`
+--let $bf_aborts_before = `SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_bf_aborts'`
+
+# Stop the replica worker after it sent the first fragment of its write set
+--let $galera_sync_point = gcs_core_after_frag_send
+--source include/galera_set_sync_point.inc
+
+--connection node_1
+INSERT INTO t1 VALUES (1, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+
+--connection node_2
+--source include/galera_wait_sync_point.inc
+--source include/galera_clear_sync_point.inc
+
+# One of the cluster nodes becomes unresponsive and it is evicted
+--connection node_3
+--exec echo "wait" > $_expect_file_name
+--source include/galera_suspend.inc
+
+--connection node_2
+--let $wait_condition = SELECT VARIABLE_VALUE = 1 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_cluster_size'
+--source include/wait_condition.inc
+
+# Let the replica worker go on. Sending of its write set was interrupted by
+# the change of the cluster membership, so the transaction is retried.
+--source include/galera_signal_sync_point.inc
+
+--let $wait_condition = SELECT COUNT(*) = 1 FROM t1
+--source include/wait_condition.inc
+
+--let $assert_text = The transaction was retried by the replica worker
+--let $assert_cond = [SELECT COUNT_TRANSACTIONS_RETRIES FROM performance_schema.replication_applier_status] > $retries_before
+--source include/assert.inc
+
+--let $assert_text = The replica worker was not BF-aborted
+--let $assert_cond = [SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = "wsrep_local_bf_aborts"] = $bf_aborts_before
+--source include/assert.inc
+
+# Replication still works
+--connection node_1
+INSERT INTO t1 VALUES (2, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+
+--connection node_2
+--let $wait_condition = SELECT COUNT(*) = 2 FROM t1
+--source include/wait_condition.inc
+
+# Back to the regular timeouts, so the node is not evicted while it joins
+--disable_query_log
+--eval SET GLOBAL wsrep_provider_options = '$wsrep_provider_options_node2';
+--enable_query_log
+
+# The evicted node is restarted and joins the cluster again
+--echo Killing the suspended node ...
+--perl
+        my $pid_filename = $ENV{'_SUSPEND_NODE_PIDFILE'};
+        my $mysqld_pid = `cat $pid_filename`;
+        chomp($mysqld_pid);
+        system("kill -s 9 $mysqld_pid");
+        exit(0);
+EOF
+
+--connection node_3
+--source include/wait_until_disconnected.inc
+--let $do_not_echo_parameters = 1
+--source include/start_mysqld.inc
+--source include/galera_wait_ready.inc
+
+--connection node_2
+--let $wait_condition = SELECT VARIABLE_VALUE = 2 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_cluster_size'
+--source include/wait_condition.inc
+
+--connection node_1
+INSERT INTO t1 VALUES (3, "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
+
+--connection node_3
+--let $wait_condition = SELECT COUNT(*) = 3 FROM t1
+--source include/wait_condition.inc
+
+
+#
+# Cleanup
+#
+--connection node_1
+DROP TABLE t1;
+
+--connection node_3
+--let $wait_condition = SELECT COUNT(*) = 0 FROM information_schema.tables WHERE table_schema = "test" AND table_name = "t1"
+--source include/wait_condition.inc
+
+--connection node_2
+--let $wait_condition = SELECT COUNT(*) = 0 FROM information_schema.tables WHERE table_schema = "test" AND table_name = "t1"
+--source include/wait_condition.inc
+
+STOP REPLICA;
+RESET REPLICA ALL;
+
+CALL mtr.add_suppression("Pending to replicate MySQL GTID event");
+
+--connection node_1
+RESET BINARY LOGS AND GTIDS;
+
+# Restore original auto_increment_offset values.
+--source ../../galera/include/auto_increment_offset_restore.inc

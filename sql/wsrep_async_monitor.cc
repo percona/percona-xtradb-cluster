@@ -26,14 +26,18 @@ void Wsrep_async_monitor::schedule(seqno_t seqno) {
 }
 
 // Method for both DDL and DML to enter the monitor
-void Wsrep_async_monitor::enter(seqno_t seqno) {
+bool Wsrep_async_monitor::enter(seqno_t seqno) {
   std::unique_lock<std::mutex> lock(m_mutex);
 
+  if (m_cancelled) return false;
+
   // Don't wait if it is a skipped seqno
-  if (skipped_seqnos.count(seqno) > 0) return;
+  if (skipped_seqnos.count(seqno) > 0) return true;
 
   // Wait until this transaction is at the head of the scheduled queue
   m_cond.wait(lock, [this, seqno] {
+    if (m_cancelled) return true;
+
     // Here we need to remove skipped transactions
 
     // Imagine a scenario where scheduled seqnos is 1,2(skip),3 and threads
@@ -58,6 +62,8 @@ void Wsrep_async_monitor::enter(seqno_t seqno) {
     }
     return !scheduled_seqnos.empty() && scheduled_seqnos.front() == seqno;
   });
+
+  return !m_cancelled;
 }
 
 // Method to be called after DDL/DML processing is complete
@@ -141,6 +147,13 @@ void Wsrep_async_monitor::skip(seqno_t seqno) {
   }
 
   // Notify in case other transactions are waiting to enter
+  m_cond.notify_all();
+}
+
+// Method to be called when a scheduled transaction is given up
+void Wsrep_async_monitor::cancel() {
+  std::unique_lock<std::mutex> lock(m_mutex);
+  m_cancelled = true;
   m_cond.notify_all();
 }
 
