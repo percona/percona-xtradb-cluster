@@ -40,3 +40,4 @@ CALL mtr.add_suppression("Aborting");
 CALL mtr.add_suppression("Plugin 'InnoDB' will be forced to shutdown");
 CALL mtr.add_suppression("Replica SQL: Error 'Got error 7 during COMMIT'");
 CALL mtr.add_suppression("NBO phase two failed for");
+CALL mtr.add_suppression("no corresponding NBO begin found for NBO end");

@@ -31,6 +31,11 @@ UNINSTALL PLUGIN group_replication;
 
 SET GLOBAL pxc_strict_mode = 2;
 --connection node_2
+# node_2 must apply node_1's INSTALL/UNINSTALL PLUGIN before it turns on strict
+# mode, otherwise the replicated INSTALL fails there (ER_PXC_GR_INIT), node_2
+# loses the inconsistency vote and leaves the cluster. SET GLOBAL does not wait
+# for the applier; this SELECT does (wsrep_sync_wait = 15 in galera_2nodes.cnf).
+SELECT COUNT(*) = 0 FROM INFORMATION_SCHEMA.PLUGINS WHERE PLUGIN_NAME = 'group_replication';
 SET GLOBAL pxc_strict_mode = 2;
 
 --connection node_1

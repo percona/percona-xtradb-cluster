@@ -16,6 +16,8 @@ SET GLOBAL DEBUG='+d,syncpoint_completed_stats_update';
 INSERT t1 VALUES (1, 1), (1, 2);
 SET DEBUG_SYNC='now WAIT_FOR reached_completed_stats_update'; # wait for background thread to update stats
 SET DEBUG_SYNC='now SIGNAL continue_completed_stats_update'; # tell stats background thread to continue
+--let $stats_updated_condition = SELECT COUNT(*) = 2 FROM mysql.innodb_index_stats WHERE database_name = 'test' AND table_name = 't1' AND index_name IN ('a', 'b') AND stat_name = 'n_diff_pfx01' AND stat_value > 0
+--source suite/innodb/include/use_latest_stats_wait.inc
 SET GLOBAL DEBUG='-d,syncpoint_completed_stats_update';
 SELECT database_name, table_name, index_name, stat_name, stat_value FROM mysql.innodb_index_stats WHERE table_name = 't1' AND index_name IN ('a', 'b') AND stat_name = 'n_diff_pfx01';
 SET DEBUG='+d,print_records_per_key';
@@ -65,6 +67,8 @@ SET GLOBAL DEBUG='+d,syncpoint_completed_stats_update';
 INSERT t1 VALUES (9, 9, 9), (10, 10, 10); # Add a few more to trigger statistics recalculation.
 SET DEBUG_SYNC='now WAIT_FOR reached_completed_stats_update'; # wait for background thread to update stats
 SET DEBUG_SYNC='now SIGNAL continue_completed_stats_update'; # tell stats background thread to continue
+--let $stats_updated_condition = SELECT COUNT(*) = 1 FROM mysql.innodb_index_stats WHERE database_name = 'test' AND table_name = 't1' AND index_name = 'b' AND stat_name = 'n_diff_pfx01' AND stat_value = 6
+--source suite/innodb/include/use_latest_stats_wait.inc
 SET GLOBAL DEBUG='-d,syncpoint_completed_stats_update';
 --replace_regex /  \(cost=.*//
 EXPLAIN ANALYZE FORMAT=TREE SELECT * FROM t1 WHERE b = 1;
@@ -88,6 +92,8 @@ SET GLOBAL DEBUG='+d,syncpoint_completed_stats_update';
 INSERT t2 VALUES (1, 1), (1, 2);
 SET DEBUG_SYNC='now WAIT_FOR reached_completed_stats_update'; # wait for background thread to update stats
 SET DEBUG_SYNC='now SIGNAL continue_completed_stats_update'; # tell stats background thread to continue
+--let $stats_updated_condition = SELECT COUNT(*) = 1 FROM mysql.innodb_table_stats WHERE database_name = 'test' AND table_name LIKE 't2#p#p0' AND n_rows = 2
+--source suite/innodb/include/use_latest_stats_wait.inc
 SET GLOBAL DEBUG='-d,syncpoint_completed_stats_update';
 SELECT database_name, table_name, index_name, stat_name, stat_value FROM mysql.innodb_index_stats WHERE table_name = 't1' AND index_name IN ('a', 'b') AND stat_name = 'n_diff_pfx01';
 SET DEBUG='+d,print_records_per_key';
