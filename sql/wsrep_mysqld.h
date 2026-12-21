@@ -463,6 +463,13 @@ extern PSI_file_key key_file_wsrep_gra_log;
 */
 void thd_leave_async_monitor(THD *thd, bool ordered);
 
+/*
+  To be called by a replica worker whose transaction is not going to be
+  ordered in Galera (e.g. it is filtered out), so it does not block the
+  transactions which follow in the async monitor. Other threads are ignored.
+*/
+void thd_skip_async_monitor(THD *thd);
+
 class Alter_info;
 int wsrep_to_isolation_begin(THD *thd, const char *db_, const char *table_,
                              const Table_ref *table_list,

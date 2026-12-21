@@ -42,10 +42,6 @@
 #include "sql/sql_lex.h"
 #include "sql/sql_parse.h"  // stmt_causes_implicit_commit
 #include "sql/system_variables.h"
-#ifdef WITH_WSREP
-#include "sql/rpl_rli_pdb.h"  // Slave_worker
-#include "sql/wsrep_async_monitor.h"
-#endif /* WITH_WSREP */
 
 bool set_gtid_next(THD *thd, const Gtid_specification &spec) {
   DBUG_TRACE;
@@ -388,22 +384,7 @@ static inline void skip_statement(THD *thd) {
 #ifdef WITH_WSREP
   /* Despite the transaction was skipped, it needs to be updated in the
    * Wsrep_async_monitor */
-  if (thd->system_thread == SYSTEM_THREAD_SLAVE_WORKER && !thd->wsrep_applier) {
-    Slave_worker *sw = dynamic_cast<Slave_worker *>(thd->rli_slave);
-    // It should never happen. If this is SYSTEM_THREAD_SLAVE_WORKER, but it
-    // is not wsrep applier, it has to be Slave_worker.
-    assert(sw != nullptr);
-    if (sw) {
-      Wsrep_async_monitor *wsrep_async_monitor{sw->get_wsrep_async_monitor()};
-      if (wsrep_async_monitor) {
-        auto seqno = sw->sequence_number();
-        assert(seqno > 0);
-        wsrep_async_monitor->skip(seqno);
-        sw->set_wsrep_async_monitor_phase(
-            Slave_worker::Wsrep_async_monitor_phase::LEFT);
-      }
-    }
-  }
+  thd_skip_async_monitor(thd);
 #endif /* WITH_WSREP */
 
 #ifndef NDEBUG

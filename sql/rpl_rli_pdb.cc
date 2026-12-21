@@ -1768,6 +1768,50 @@ static int64 get_sequence_number(Log_event *ev) {
 }
 #endif
 
+#ifdef WITH_WSREP
+bool Slave_worker::wsrep_async_monitor_enter() {
+  Wsrep_async_monitor *monitor = get_wsrep_async_monitor();
+  if (!monitor) return true;
+  auto seqno = sequence_number();
+  assert(seqno > 0);
+  if (!monitor->enter(seqno)) return false;
+  m_wsrep_async_monitor_phase = Wsrep_async_monitor_phase::ENTERED;
+  return true;
+}
+
+void Slave_worker::wsrep_async_monitor_bypass() {
+  /*
+    Only a group which has not entered the monitor yet bypasses it. A retried
+    transaction which entered the monitor before still holds its place at the
+    head of the queue.
+  */
+  if (m_wsrep_async_monitor_phase == Wsrep_async_monitor_phase::SCHEDULED) {
+    m_wsrep_async_monitor_phase = Wsrep_async_monitor_phase::BYPASSED;
+  }
+}
+
+void Slave_worker::wsrep_async_monitor_leave() {
+  // Nothing to do if the worker does not hold its place in the monitor (it
+  // did not enter or it has left already).
+  if (m_wsrep_async_monitor_phase != Wsrep_async_monitor_phase::ENTERED) return;
+  if (Wsrep_async_monitor *monitor = get_wsrep_async_monitor()) {
+    auto seqno = sequence_number();
+    assert(seqno > 0);
+    monitor->leave(seqno);
+  }
+  m_wsrep_async_monitor_phase = Wsrep_async_monitor_phase::LEFT;
+}
+
+void Slave_worker::wsrep_async_monitor_skip() {
+  Wsrep_async_monitor *monitor = get_wsrep_async_monitor();
+  if (!monitor) return;
+  auto seqno = sequence_number();
+  assert(seqno > 0);
+  monitor->skip(seqno);
+  m_wsrep_async_monitor_phase = Wsrep_async_monitor_phase::LEFT;
+}
+#endif /* WITH_WSREP */
+
 /**
   MTS worker main routine.
   The worker thread loops in waiting for an event, executing it and

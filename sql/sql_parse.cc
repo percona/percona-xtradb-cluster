@@ -326,20 +326,7 @@ bool all_tables_not_ok(THD *thd, Table_ref *tables) {
   // transaction in the async monitor as well
   if (!ret && WSREP(thd) && thd->system_thread == SYSTEM_THREAD_SLAVE_WORKER &&
       !thd->wsrep_applier) {
-    Slave_worker *sw = dynamic_cast<Slave_worker *>(thd->rli_slave);
-    // It should never happen. If this is SYSTEM_THREAD_SLAVE_WORKER, but it
-    // is not wsrep applier, it has to be Slave_worker.
-    assert(sw != nullptr);
-    if (sw) {
-      Wsrep_async_monitor *wsrep_async_monitor{sw->get_wsrep_async_monitor()};
-      if (wsrep_async_monitor) {
-        auto seqno = sw->sequence_number();
-        assert(seqno > 0);
-        wsrep_async_monitor->skip(seqno);
-        sw->set_wsrep_async_monitor_phase(
-            Slave_worker::Wsrep_async_monitor_phase::LEFT);
-      }
-    }
+    thd_skip_async_monitor(thd);
   }
   return ret;
 #else
@@ -436,20 +423,7 @@ inline bool check_database_filters(THD *thd, const char *db,
   // in the async monitor as well
   if (WSREP(thd) && thd->system_thread == SYSTEM_THREAD_SLAVE_WORKER &&
       !thd->wsrep_applier && !db_ok) {
-    Slave_worker *sw = dynamic_cast<Slave_worker *>(thd->rli_slave);
-    // It should never happen. If this is SYSTEM_THREAD_SLAVE_WORKER, but it
-    // is not wsrep applier, it has to be Slave_worker.
-    assert(sw != nullptr);
-    if (sw) {
-      Wsrep_async_monitor *wsrep_async_monitor{sw->get_wsrep_async_monitor()};
-      if (wsrep_async_monitor) {
-        auto seqno = sw->sequence_number();
-        assert(seqno > 0);
-        wsrep_async_monitor->skip(seqno);
-        sw->set_wsrep_async_monitor_phase(
-            Slave_worker::Wsrep_async_monitor_phase::LEFT);
-      }
-    }
+    thd_skip_async_monitor(thd);
   }
 #endif /* WITH_WSREP */
   return db_ok;

@@ -11797,21 +11797,7 @@ static enum_tbl_map_status check_table_map(Relay_log_info const *rli,
   if (WSREP(rli->info_thd) &&
       rli->info_thd->system_thread == SYSTEM_THREAD_SLAVE_WORKER &&
       !thd_is_wsrep_applier && res == FILTERED_OUT) {
-    Slave_worker *sw =
-        dynamic_cast<Slave_worker *>(const_cast<Relay_log_info *>(rli));
-    // It should never happen. If this is SYSTEM_THREAD_SLAVE_WORKER, but it
-    // is not wsrep applier, it has to be Slave_worker.
-    assert(sw != nullptr);
-    if (sw) {
-      Wsrep_async_monitor *wsrep_async_monitor{sw->get_wsrep_async_monitor()};
-      if (wsrep_async_monitor) {
-        auto seqno = sw->sequence_number();
-        assert(seqno > 0);
-        wsrep_async_monitor->skip(seqno);
-        sw->set_wsrep_async_monitor_phase(
-            Slave_worker::Wsrep_async_monitor_phase::LEFT);
-      }
-    }
+    thd_skip_async_monitor(rli->info_thd);
   }
 #endif /* WITH_WSREP */
 

@@ -885,6 +885,34 @@ class Slave_worker : public Relay_log_info {
   }
 
 #ifdef WITH_WSREP
+  /*
+    The async monitor makes the replica workers order their transactions in
+    Galera in the order of the source. The worker keeps track of how far its
+    current group got in the monitor. The methods do nothing if the monitor is
+    not used.
+  */
+
+  /**
+    Wait until it is the turn of the current group to be ordered in Galera.
+
+    @return false if the monitor was cancelled, because one of the preceding
+            groups was given up
+  */
+  bool wsrep_async_monitor_enter();
+
+  /// The worker goes on without entering the monitor, because its thread was
+  /// killed (e.g. BF aborted).
+  void wsrep_async_monitor_bypass();
+
+  /// The transaction was ordered in Galera, make room for the groups which
+  /// follow.
+  void wsrep_async_monitor_leave();
+
+  /// The transaction is not going to be ordered in Galera (e.g. it was filtered
+  /// out), make room for the groups which follow.
+  void wsrep_async_monitor_skip();
+
+ private:
   /// How far the current group got in the async monitor
   enum class Wsrep_async_monitor_phase {
     /// No group is being processed
@@ -902,12 +930,8 @@ class Slave_worker : public Relay_log_info {
     /// the transaction was skipped (e.g. filtered out)
     LEFT
   };
-  Wsrep_async_monitor_phase get_wsrep_async_monitor_phase() const {
-    return m_wsrep_async_monitor_phase;
-  }
-  void set_wsrep_async_monitor_phase(Wsrep_async_monitor_phase state) {
-    m_wsrep_async_monitor_phase = state;
-  }
+
+ public:
 #endif /* WITH_WSREP */
 
   /**
