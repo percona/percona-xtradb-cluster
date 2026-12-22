@@ -1,0 +1,196 @@
+#
+# A PXC node acting as an async replica with parallel workers orders the
+# replicated transactions in Galera through Wsrep_async_monitor.
+#
+# Check that a replica worker which finishes a transaction without leaving
+# the monitor removes the transaction from it, so the transactions which
+# follow are not blocked.
+#
+# This happens when the attempt to order the transaction in Galera fails, but
+# the resulting error is ignored (replica_skip_errors) and no empty transaction
+# is committed in Galera for the GTID of the transaction: the transaction has
+# no GTID (gtid_mode=OFF here) or the binary log is disabled on the replica.
+# Here a DDL is killed, so its TOI
+# is not started and it fails with ER_QUERY_INTERRUPTED, which is ignored:
+# - after it entered the monitor: the worker leaves the monitor at the end of
+#   the transaction,
+# - before it entered the monitor: the worker skips the transaction in the
+#   monitor at the end of the transaction. Another transaction, which
+#   precedes the DDL, is still in the monitor then, so the DDL is not the
+#   next one to leave it.
+#
+# suite/galera/galera_2nodes_as_slave.cnf describes the setup of the nodes:
+# node_1 is the async source, node_2 is a PXC node and the async replica,
+# node_3 is a PXC node.
+#
+
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source include/have_log_bin.inc
+--source include/force_restart.inc
+
+#
+# As node #1 is not a Galera node, we connect to node #2 in order to run include/galera_cluster.inc
+#
+--connect node_2a, 127.0.0.1, root, , test, $NODE_MYPORT_2
+--source include/galera_cluster_master_slave.inc
+--disconnect node_2a
+
+--connect node_3, 127.0.0.1, root, , test, $NODE_MYPORT_3
+
+--connection node_2
+--let $assert_text = replica_parallel_workers > 1
+--let $assert_cond = "[SHOW VARIABLES LIKE "replica_parallel_workers", Value, 1]" > 1
+--source include/assert.inc
+
+--let $assert_text = replica_preserve_commit_order is ON
+--let $assert_cond = "[SHOW VARIABLES LIKE "replica_preserve_commit_order", Value, 1]" = "ON"
+--source include/assert.inc
+
+--let $assert_text = gtid_mode is OFF
+--let $assert_cond = "[SHOW VARIABLES LIKE "gtid_mode", Value, 1]" = "OFF"
+--source include/assert.inc
+
+--let $assert_text = ER_QUERY_INTERRUPTED is ignored by the replica
+--let $assert_cond = "[SHOW VARIABLES LIKE "replica_skip_errors", Value, 1]" = "1317"
+--source include/assert.inc
+
+--disable_query_log
+--eval CHANGE REPLICATION SOURCE TO SOURCE_HOST = '127.0.0.1', SOURCE_PORT = $NODE_MYPORT_1;
+--enable_query_log
+START REPLICA USER = 'root';
+
+--connection node_1
+CREATE TABLE t1 (a INT PRIMARY KEY);
+
+--connection node_2
+--let $wait_condition = SELECT COUNT(*) = 1 FROM information_schema.tables WHERE table_schema = 'test' AND table_name = 't1'
+--source include/wait_condition.inc
+
+--connection node_3
+--let $wait_condition = SELECT COUNT(*) = 1 FROM information_schema.tables WHERE table_schema = 'test' AND table_name = 't1'
+--source include/wait_condition.inc
+
+--let $i = 1
+while ($i <= 2)
+{
+  if ($i == 1)
+  {
+    --echo #
+    --echo # DDL killed after it entered the monitor
+    --echo #
+    --let $debug_point = wsrep_to_isolation_begin_after_async_monitor
+  }
+  if ($i == 2)
+  {
+    --echo #
+    --echo # DDL killed before it entered the monitor
+    --echo #
+    --let $debug_point = wsrep_to_isolation_begin_before_async_monitor
+
+    # The replica worker which applies the preceding transaction stops before
+    # it enters the async monitor. The transaction and the DDL have the same
+    # commit parent, so they are applied in parallel by two replica workers.
+    --connection node_2
+    SET GLOBAL debug = "+d,wsrep_before_prepare_before_async_monitor";
+
+    --connection node_1
+    SET GLOBAL debug = "+d,set_commit_parent_100";
+    INSERT INTO t1 VALUES (10);
+
+    --connection node_2
+    SET DEBUG_SYNC = 'now WAIT_FOR wsrep_before_prepare_before_async_monitor.reached';
+    SET GLOBAL debug = "-d,wsrep_before_prepare_before_async_monitor";
+  }
+
+  --connection node_2
+  --eval SET GLOBAL debug = "+d,$debug_point"
+
+  --connection node_1
+  CREATE TABLE t2 (a INT PRIMARY KEY);
+  if ($i == 2)
+  {
+    SET GLOBAL debug = "-d,set_commit_parent_100";
+  }
+
+  --connection node_2
+  --eval SET DEBUG_SYNC = 'now WAIT_FOR $debug_point.reached'
+  --eval SET GLOBAL debug = "-d,$debug_point"
+
+  # The worker which applies the DDL: the one which is busy, but does not
+  # order a write set in Galera
+  --let $ddl_worker = NAME = 'thread/sql/replica_worker' AND PROCESSLIST_STATE <> 'Waiting for an event from Coordinator' AND PROCESSLIST_STATE NOT LIKE 'wsrep: replicating%'
+  --let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE $ddl_worker
+  --source include/wait_condition.inc
+  --let $worker = `SELECT PROCESSLIST_ID FROM performance_schema.threads WHERE $ddl_worker`
+  --disable_query_log
+  --eval KILL QUERY $worker
+  --enable_query_log
+  --eval SET DEBUG_SYNC = 'now SIGNAL $debug_point.continue'
+
+  if ($i == 2)
+  {
+    # The DDL is given up while the preceding transaction is still in the
+    # monitor. Its worker waits for the preceding transaction then, because
+    # of replica_preserve_commit_order.
+    --let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE NAME = 'thread/sql/replica_worker' AND PROCESSLIST_STATE = 'Waiting for preceding transaction to commit'
+    --source include/wait_condition.inc
+
+    SET DEBUG_SYNC = 'now SIGNAL wsrep_before_prepare_before_async_monitor.continue';
+
+    --let $wait_condition = SELECT COUNT(*) = 1 FROM t1 WHERE a = 10
+    --source include/wait_condition.inc
+  }
+
+  # The transaction which follows is applied
+  --connection node_1
+  --eval INSERT INTO t1 VALUES ($i)
+
+  --connection node_2
+  --let $wait_condition = SELECT COUNT(*) = 1 FROM t1 WHERE a = $i
+  --source include/wait_condition.inc
+
+  --let $assert_text = The replica applier is running
+  --let $assert_cond = "[SELECT SERVICE_STATE FROM performance_schema.replication_applier_status, SERVICE_STATE, 1]" = "ON"
+  --source include/assert.inc
+
+  --let $assert_text = DDL was not executed on the replica
+  --let $assert_cond = [SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = "test" AND table_name = "t2"] = 0
+  --source include/assert.inc
+
+  --connection node_3
+  --let $wait_condition = SELECT COUNT(*) = 1 FROM t1 WHERE a = $i
+  --source include/wait_condition.inc
+
+  --let $assert_text = DDL was not replicated to the cluster
+  --let $assert_cond = [SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = "test" AND table_name = "t2"] = 0
+  --source include/assert.inc
+
+  # The source has the table, the replica does not
+  --connection node_1
+  DROP TABLE IF EXISTS t2;
+
+  --connection node_2
+  SET DEBUG_SYNC = 'RESET';
+
+  --inc $i
+}
+
+--connection node_2
+SELECT * FROM t1;
+
+#
+# Cleanup
+#
+--connection node_1
+DROP TABLE t1;
+
+--connection node_2
+--let $wait_condition = SELECT COUNT(*) = 0 FROM information_schema.tables WHERE table_schema = 'test' AND table_name = 't1'
+--source include/wait_condition.inc
+
+STOP REPLICA;
+RESET REPLICA ALL;
+
+--connection node_1
+RESET BINARY LOGS AND GTIDS;

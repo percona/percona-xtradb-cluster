@@ -34,7 +34,10 @@ bool Wsrep_async_monitor::enter(seqno_t seqno) {
   // Don't wait if it is a skipped seqno
   if (skipped_seqnos.count(seqno) > 0) return true;
 
-  // Wait until this transaction is at the head of the scheduled queue
+  // Wait until this transaction is at the head of the scheduled queue. The
+  // mutex is released only while the thread is blocked, so the count is seen
+  // by others only then.
+  ++m_waiting_count;
   m_cond.wait(lock, [this, seqno] {
     if (m_cancelled) return true;
 
@@ -62,6 +65,7 @@ bool Wsrep_async_monitor::enter(seqno_t seqno) {
     }
     return !scheduled_seqnos.empty() && scheduled_seqnos.front() == seqno;
   });
+  --m_waiting_count;
 
   return !m_cancelled;
 }
@@ -161,5 +165,12 @@ void Wsrep_async_monitor::cancel() {
 bool Wsrep_async_monitor::is_empty() {
   std::unique_lock<std::mutex> lock(m_mutex);
   return scheduled_seqnos.empty();
+}
+
+// Method to return the number of transactions waiting in enter(), used by the
+// unittests
+unsigned long Wsrep_async_monitor::waiting_count() {
+  std::unique_lock<std::mutex> lock(m_mutex);
+  return m_waiting_count;
 }
 #endif /* WITH_WSREP */

@@ -16,6 +16,7 @@
 #ifdef WITH_WSREP
 
 #include <gtest/gtest.h>
+#include <chrono>
 #include <thread>
 #include <vector>
 #include "sql/wsrep_async_monitor.h"  // Include the header file of your class
@@ -34,6 +35,21 @@ class WsrepAsyncMonitorTest : public ::testing::Test {
     // Any teardown can be done here, if needed
   }
 };
+
+// Wait until the given number of transactions wait in enter().
+// Returns false on timeout. The callers check the result with EXPECT_TRUE and
+// not with ASSERT_TRUE: the test has to go on then, to let the waiting threads
+// finish and to join them.
+[[nodiscard]] static bool wait_for_waiting(Wsrep_async_monitor &monitor,
+                                           unsigned long count) {
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (monitor.waiting_count() != count) {
+    if (std::chrono::steady_clock::now() >= deadline) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return true;
+}
 
 // Helper function to simulate processing a transaction
 void processThread(Wsrep_async_monitor &monitor, seqno_t seqno) {
@@ -249,8 +265,9 @@ TEST_F(WsrepAsyncMonitorTest, EnterAgainAfterFailedAttempt) {
     monitor.leave(2);
   });
 
-  // Give the other transaction the chance to overtake
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  // The other transaction waits for the failed one, it does not overtake it
+  EXPECT_TRUE(wait_for_waiting(monitor, 1));
+  EXPECT_TRUE(processed_seqnos.empty());
 
   // The retry
   EXPECT_TRUE(monitor.enter(1));
@@ -276,10 +293,11 @@ TEST_F(WsrepAsyncMonitorTest, Cancel) {
   std::thread t2([&]() { EXPECT_FALSE(monitor.enter(2)); });
 
   // Let the other transaction wait
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  EXPECT_TRUE(wait_for_waiting(monitor, 1));
 
   monitor.cancel();
   t2.join();
+  EXPECT_EQ(monitor.waiting_count(), 0UL);
 
   EXPECT_FALSE(monitor.enter(3));
   // Not even the one which is at the front

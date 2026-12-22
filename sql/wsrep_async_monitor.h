@@ -58,11 +58,16 @@ class Wsrep_async_monitor {
   // Method to return if the monitor is empty, used by the unittests
   bool is_empty();
 
+  // Method to return the number of transactions waiting in enter(), used by
+  // the unittests
+  unsigned long waiting_count();
+
  private:
   unsigned long m_workers_count;
   std::mutex m_mutex;
   std::condition_variable m_cond;
   bool m_cancelled{false};
+  unsigned long m_waiting_count{0};      // Transactions waiting in enter()
   std::set<seqno_t> skipped_seqnos;      // Tracks skipped sequence numbers
   std::queue<seqno_t> scheduled_seqnos;  // Queue to track scheduled seqnos
 };

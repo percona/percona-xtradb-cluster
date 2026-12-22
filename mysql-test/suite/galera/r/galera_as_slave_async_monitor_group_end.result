@@ -1,0 +1,52 @@
+include/assert.inc [replica_parallel_workers > 1]
+include/assert.inc [replica_preserve_commit_order is ON]
+include/assert.inc [gtid_mode is OFF]
+include/assert.inc [ER_QUERY_INTERRUPTED is ignored by the replica]
+START REPLICA USER = 'root';
+Warnings:
+Note	1759	Sending passwords in plain text without SSL/TLS is extremely insecure.
+CREATE TABLE t1 (a INT PRIMARY KEY);
+#
+# DDL killed after it entered the monitor
+#
+SET GLOBAL debug = "+d,wsrep_to_isolation_begin_after_async_monitor";
+CREATE TABLE t2 (a INT PRIMARY KEY);
+SET DEBUG_SYNC = 'now WAIT_FOR wsrep_to_isolation_begin_after_async_monitor.reached';
+SET GLOBAL debug = "-d,wsrep_to_isolation_begin_after_async_monitor";
+SET DEBUG_SYNC = 'now SIGNAL wsrep_to_isolation_begin_after_async_monitor.continue';
+INSERT INTO t1 VALUES (1);
+include/assert.inc [The replica applier is running]
+include/assert.inc [DDL was not executed on the replica]
+include/assert.inc [DDL was not replicated to the cluster]
+DROP TABLE IF EXISTS t2;
+SET DEBUG_SYNC = 'RESET';
+#
+# DDL killed before it entered the monitor
+#
+SET GLOBAL debug = "+d,wsrep_before_prepare_before_async_monitor";
+SET GLOBAL debug = "+d,set_commit_parent_100";
+INSERT INTO t1 VALUES (10);
+SET DEBUG_SYNC = 'now WAIT_FOR wsrep_before_prepare_before_async_monitor.reached';
+SET GLOBAL debug = "-d,wsrep_before_prepare_before_async_monitor";
+SET GLOBAL debug = "+d,wsrep_to_isolation_begin_before_async_monitor";
+CREATE TABLE t2 (a INT PRIMARY KEY);
+SET GLOBAL debug = "-d,set_commit_parent_100";
+SET DEBUG_SYNC = 'now WAIT_FOR wsrep_to_isolation_begin_before_async_monitor.reached';
+SET GLOBAL debug = "-d,wsrep_to_isolation_begin_before_async_monitor";
+SET DEBUG_SYNC = 'now SIGNAL wsrep_to_isolation_begin_before_async_monitor.continue';
+SET DEBUG_SYNC = 'now SIGNAL wsrep_before_prepare_before_async_monitor.continue';
+INSERT INTO t1 VALUES (2);
+include/assert.inc [The replica applier is running]
+include/assert.inc [DDL was not executed on the replica]
+include/assert.inc [DDL was not replicated to the cluster]
+DROP TABLE IF EXISTS t2;
+SET DEBUG_SYNC = 'RESET';
+SELECT * FROM t1;
+a
+1
+2
+10
+DROP TABLE t1;
+STOP REPLICA;
+RESET REPLICA ALL;
+RESET BINARY LOGS AND GTIDS;

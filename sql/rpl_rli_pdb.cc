@@ -1200,14 +1200,15 @@ void Slave_worker::slave_worker_ends_group(Log_event *ev, int error) {
             the worker does not leave, so that it can enter again if the
             transaction is retried.
             Here the ordering failed, but the group ended successfully
-            anyway, without being retried. This happens when:
-            - the transaction was BF aborted after it had been replicated and
-              then it was replayed successfully. The replay is done by
-              a separate applier THD which commits the transaction in the
-              Galera order and bypasses the async monitor, and the worker's
-              THD does not run the commit hooks again, so nobody leaves the
-              monitor on behalf of the worker,
-            - the error was ignored (e.g. by replica_skip_errors).
+            anyway, without being retried, because the error was ignored
+            (e.g. by replica_skip_errors). For example, a DDL was killed after
+            it had entered the monitor, so its TOI was not started.
+            If the transaction has a GTID and the binary log is enabled, an
+            empty transaction is committed then for the GTID, and it is
+            ordered in Galera, so the worker leaves the monitor before it gets
+            here. So this happens when the transaction has no GTID (e.g.
+            gtid_mode=OFF) or the binary log is disabled on the replica (the
+            GTID is saved directly then).
             The seqno is at the head of the queue, so the worker leaves the
             monitor now.
           */
@@ -1218,9 +1219,10 @@ void Slave_worker::slave_worker_ends_group(Log_event *ev, int error) {
             The worker's thread was killed (e.g. BF aborted) before it
             entered the monitor, so it bypassed the monitor, and still the
             group ended successfully (the resulting error was ignored, e.g.
-            by replica_skip_errors). The seqno is still scheduled, maybe
-            behind other seqnos, so it cannot leave the monitor. Skip it
-            instead.
+            by replica_skip_errors). As in the ENTERED case, this happens when
+            the transaction has no GTID or the binary log is disabled on the
+            replica. The seqno is still scheduled, maybe behind other seqnos,
+            so it cannot leave the monitor. Skip it instead.
           */
           monitor->skip(ptr_g->sequence_number);
           break;
@@ -1774,6 +1776,14 @@ bool Slave_worker::wsrep_async_monitor_enter() {
   if (!monitor) return true;
   auto seqno = sequence_number();
   assert(seqno > 0);
+  // TODO: If requied, we must set current_mutex and current_cond here
+  // i.e, thd->enter_cond();
+  // The wait in Wsrep_async_monitor::enter() does not react to KILL or to the
+  // server shutdown: only leave(), skip() or cancel() called for another
+  // seqno wake it up. THD::awake() wakes up a killed thread by broadcasting
+  // the condition registered with enter_cond(), so the monitor's wait would
+  // have to be registered there, and then check whether the thread was
+  // killed.
   if (!monitor->enter(seqno)) return false;
   m_wsrep_async_monitor_phase = Wsrep_async_monitor_phase::ENTERED;
   return true;

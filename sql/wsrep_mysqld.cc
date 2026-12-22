@@ -3189,6 +3189,13 @@ int wsrep_to_isolation_begin(THD *thd, const char *db_, const char *table_,
     return -1;
   }
 
+  DBUG_EXECUTE_IF("wsrep_to_isolation_begin_after_async_monitor", {
+    const char act[] =
+        "now signal wsrep_to_isolation_begin_after_async_monitor.reached "
+        "wait_for wsrep_to_isolation_begin_after_async_monitor.continue";
+    assert(!debug_sync_set_action(thd, STRING_WITH_LEN(act)));
+  });
+
   DEBUG_SYNC(thd, "wsrep_to_isolation_begin_before_replication");
 
   if (thd->variables.wsrep_on && wsrep_thd_is_local(thd)) {
