@@ -112,6 +112,7 @@
 #ifdef WITH_WSREP
 #include "sql/dd/cache/dictionary_client.h"  // dd::cache::Dictionary_client
 #include "sql/dd/types/table.h"              // dd::Table
+#include "sql/wsrep_var.h"                   // wsrep_reload_ssl
 #endif                                       /* WITH_WSREP */
 
 bool Column_name_comparator::operator()(const String *lhs,
@@ -2249,6 +2250,20 @@ class Alter_instance_reload_tls : public Alter_instance {
     }
 
     bool res = false;
+#ifdef WITH_WSREP
+    /* Fail before anything is reloaded, not halfway through. */
+    if (reload_wsrep_ && check_wsrep_channel()) return true;
+
+    if (!reload_mysql_) {
+      if (wsrep_reload_ssl()) {
+        my_error(ER_DA_SSL_LIBRARY_ERROR, MYF(0),
+                 "Failed to reload TLS for channel wsrep_only, see error log");
+        return true;
+      }
+      my_ok(m_thd);
+      return false;
+    }
+#endif /* WITH_WSREP */
     enum enum_ssl_init_error error = SSL_INITERR_NOERROR;
     switch (context_type_) {
       case Ssl_acceptor_context_type::context_server_main:
@@ -2279,10 +2294,8 @@ class Alter_instance_reload_tls : public Alter_instance {
     }
 
     if (!res) {
-      String specified_channel(channel_name_.str, channel_name_.length,
-                               system_charset_info);
-      if (!my_strcasecmp(system_charset_info, mysql_main_channel.c_str(),
-                         specified_channel.ptr())) {
+      /* Not by channel name: mysql_main_only reloads mysql_main as well. */
+      if (context_type_ == Ssl_acceptor_context_type::context_server_main) {
         for (auto const &cb : callbacks_) {
           if (!cb(nullptr)) {
             push_warning_printf(m_thd, Sql_condition::SL_WARNING,
@@ -2294,6 +2307,22 @@ class Alter_instance_reload_tls : public Alter_instance {
           }
         };
       }
+
+#ifdef WITH_WSREP
+      /*
+        With NO ROLLBACK ON ERROR a failed mysql_main reload is only a
+        warning, and Galera TLS is still reloaded.
+      */
+      if (reload_wsrep_ && wsrep_reload_ssl()) {
+        my_error(ER_DA_SSL_LIBRARY_ERROR, MYF(0),
+                 error == SSL_INITERR_NOERROR
+                     ? "TLS for channel mysql_main was reloaded, but reloading "
+                       "TLS for channel wsrep_only failed, see error log"
+                     : "Reloading TLS failed for channel mysql_main (see the "
+                       "warning) and for channel wsrep_only, see error log");
+        return true;
+      }
+#endif /* WITH_WSREP */
 
       my_ok(m_thd);
     }
@@ -2316,6 +2345,118 @@ class Alter_instance_reload_tls : public Alter_instance {
   }
 
  protected:
+#ifdef WITH_WSREP
+  /**
+    Push an informational warning to the client and write it to the error
+    log. Not ER_DA_SSL_LIBRARY_ERROR: nothing failed in the SSL library.
+  */
+  void push_wsrep_warning(const std::string &text) {
+    push_warning(m_thd, Sql_condition::SL_WARNING, ER_UNKNOWN_ERROR,
+                 text.c_str());
+    WSREP_WARN("%s", text.c_str());
+  }
+
+  /**
+    Check whether channel wsrep_only can be reloaded, before any channel is.
+
+    With pxc_encrypt_cluster_traffic=ON Galera gets ssl_ca/ssl_cert/ssl_key
+    when the provider is loaded and cannot change these paths at runtime. If
+    the server options name other files now, reloading both channels would
+    leave them with different certificates, so that is refused. Channel
+    wsrep_only alone re-reads its own files, which is still useful: only warn.
+
+    @retval false  go on (possibly with warnings)
+    @retval true   nothing must be reloaded, error reported
+  */
+  bool check_wsrep_channel() {
+    if (!wsrep_provider_set) {
+      my_error(
+          ER_DA_SSL_LIBRARY_ERROR, MYF(0),
+          "Failed to reload TLS for channel wsrep_only: wsrep provider is not "
+          "loaded");
+      return true;
+    }
+
+    const Wsrep_ssl_settings galera_ssl = wsrep_get_ssl_settings();
+    if (!galera_ssl.enabled) {
+      push_wsrep_warning(
+          "Galera TLS is not enabled (socket.ssl is off), there is nothing to "
+          "reload for channel wsrep_only");
+      return false;
+    }
+    if (!pxc_encrypt_cluster_traffic) return false;
+
+    std::string names, details;
+    find_changed_ssl_paths(galera_ssl, names, details);
+    if (names.empty()) return false;
+
+    if (!reload_mysql_) {
+      push_wsrep_warning(
+          "Galera TLS is reloaded from the files Galera was started with, "
+          "which differ from the current server settings: " +
+          details + ". A server restart is needed for Galera to use them");
+      return false;
+    }
+
+    /* The paths may not fit in the client message (MYSQL_ERRMSG_SIZE). */
+    WSREP_WARN(
+        "ALTER INSTANCE RELOAD TLS refused, the server settings differ from "
+        "the files Galera was started with: %s",
+        details.c_str());
+    const std::string text =
+        "Nothing was reloaded, because Galera was started with other files "
+        "than the current " +
+        names +
+        " (see error log). Restart the server to use the new files for both, "
+        "or use FOR CHANNEL mysql_main_only to reload only mysql_main";
+    my_error(ER_DA_SSL_LIBRARY_ERROR, MYF(0), text.c_str());
+    return true;
+  }
+
+  /**
+    Compare ssl_ca/ssl_cert/ssl_key with the files Galera uses.
+
+    @param      galera_ssl  Galera TLS settings
+    @param[out] names       options that differ, empty if none
+    @param[out] details     the same with both paths
+  */
+  static void find_changed_ssl_paths(const Wsrep_ssl_settings &galera_ssl,
+                                     std::string &names, std::string &details) {
+    OptionalString ca, cert, key;
+    server_main_callback.read_parameters(&ca, nullptr, nullptr, &cert, nullptr,
+                                         nullptr, &key, nullptr, nullptr,
+                                         nullptr, nullptr);
+    /*
+      Paths are compared as resolved file names, so that a relative and an
+      absolute spelling of the same file are not reported. Relative paths
+      resolve against the server's working directory (the data directory),
+      as they do when MySQL and Galera open the files.
+    */
+    auto same_file = [](const char *server_path, const std::string &galera) {
+      if (galera == server_path) return true;
+      char server_real[FN_REFLEN], galera_real[FN_REFLEN];
+      return !my_realpath(server_real, server_path, MYF(0)) &&
+             !my_realpath(galera_real, galera.c_str(), MYF(0)) &&
+             !strcmp(server_real, galera_real);
+    };
+    auto check = [&](const char *name, const OptionalString &server,
+                     const std::string &galera) {
+      const char *server_path = server.c_str() ? server.c_str() : "";
+      if (same_file(server_path, galera)) return;
+      if (!names.empty()) {
+        names += ", ";
+        details += ", ";
+      }
+      names += name;
+      details += std::string(name) + "='" + server_path + "' (Galera uses '" +
+                 galera + "')";
+    };
+    check("ssl_ca", ca, galera_ssl.ca);
+    check("ssl_cert", cert, galera_ssl.cert);
+    check("ssl_key", key, galera_ssl.key);
+  }
+#endif /* WITH_WSREP */
+
   bool match_channel_name() {
     String specified_channel(channel_name_.str, channel_name_.length,
                              system_charset_info);
@@ -2324,13 +2465,43 @@ class Alter_instance_reload_tls : public Alter_instance {
     if (!my_strcasecmp(system_charset_info, mysql_main_channel.c_str(),
                        specified_channel.ptr())) {
       context_type_ = Ssl_acceptor_context_type::context_server_main;
+#ifdef WITH_WSREP
+      /*
+        The parser uses mysql_main for plain ALTER INSTANCE RELOAD TLS too.
+        With pxc_encrypt_cluster_traffic=ON Galera TLS is configured from the
+        mysql_main options, so reload both. mysql_main_only and wsrep_only
+        reload one of them.
+      */
+      reload_mysql_ = true;
+      reload_wsrep_ = pxc_encrypt_cluster_traffic && wsrep_provider_set;
+#endif /* WITH_WSREP */
       return true;
     }
     if (!my_strcasecmp(system_charset_info, mysql_admin_channel.c_str(),
                        specified_channel.ptr())) {
       context_type_ = Ssl_acceptor_context_type::context_server_admin;
+#ifdef WITH_WSREP
+      /* Galera never uses the admin_ssl_* options. */
+      reload_mysql_ = true;
+      reload_wsrep_ = false;
+#endif /* WITH_WSREP */
       return true;
     }
+#ifdef WITH_WSREP
+    if (!my_strcasecmp(system_charset_info, mysql_main_only_channel.c_str(),
+                       specified_channel.ptr())) {
+      context_type_ = Ssl_acceptor_context_type::context_server_main;
+      reload_mysql_ = true;
+      reload_wsrep_ = false;
+      return true;
+    }
+    if (!my_strcasecmp(system_charset_info, wsrep_only_channel.c_str(),
+                       specified_channel.ptr())) {
+      reload_mysql_ = false;
+      reload_wsrep_ = true;
+      return true;
+    }
+#endif /* WITH_WSREP */
 
     return false;
   }
@@ -2339,6 +2510,11 @@ class Alter_instance_reload_tls : public Alter_instance {
   LEX_CSTRING channel_name_;
   bool force_;
   Ssl_acceptor_context_type context_type_;
+#ifdef WITH_WSREP
+  /* What to reload, set by match_channel_name(). */
+  bool reload_mysql_{false};  ///< the MySQL channel in context_type_
+  bool reload_wsrep_{false};  ///< Galera TLS
+#endif                        /* WITH_WSREP */
   static std::vector<ssl_reload_callback_t> callbacks_;
 };
 
