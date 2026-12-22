@@ -1,0 +1,18 @@
+# restart
+SELECT @@global.pxc_encrypt_cluster_traffic;
+@@global.pxc_encrypt_cluster_traffic
+1
+ALTER INSTANCE RELOAD TLS;
+include/assert_grep.inc [Galera TLS reload did not fail]
+# restart
+CALL mtr.add_suppression("Failed to validate certificate .*server-cert[.]pem because unable to get local issuer certificate");
+CALL mtr.add_suppression("Server certificate .*server-cert[.]pem verification has failed");
+CREATE TABLE t1 (f1 INTEGER PRIMARY KEY) ENGINE=InnoDB;
+INSERT INTO t1 VALUES (1);
+SELECT COUNT(*) = 1 FROM t1;
+COUNT(*) = 1
+1
+DROP TABLE t1;
+ALTER INSTANCE RELOAD TLS;
+# restart
+# restart

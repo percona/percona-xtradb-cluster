@@ -46,6 +46,8 @@
 CALL mtr.add_suppression("Setting parameter 'socket.ssl_reload' to '1' failed");
 CALL mtr.add_suppression("Set options returned");
 CALL mtr.add_suppression("Galera TLS was reloaded from the files it was started with");
+CALL mtr.add_suppression("SSL error: Unable to get certificate from 'no_such_cert[.]pem'");
+CALL mtr.add_suppression("Failed to set up SSL because of the following SSL library error: Unable to get certificate");
 
 SELECT @@global.pxc_encrypt_cluster_traffic;
 
@@ -64,10 +66,24 @@ ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main_and_wsrep;
 --let $assert_count = 0
 --source include/assert_grep.inc
 
+# With NO ROLLBACK ON ERROR a failed mysql_main reload is only a warning and
+# Galera TLS is still reloaded. Here only mysql_main fails, so the statement
+# succeeds with warnings: the mysql_main failure, and the path mismatch
+# (server ssl_cert no longer names the file Galera was started with).
+SET @orig_ssl_cert = @@global.ssl_cert;
+SET GLOBAL ssl_cert = 'no_such_cert.pem';
+--replace_result $MYSQLTEST_VARDIR MYSQLTEST_VARDIR
+ALTER INSTANCE RELOAD TLS NO ROLLBACK ON ERROR;
+SET GLOBAL ssl_cert = @orig_ssl_cert;
+# NO ROLLBACK ON ERROR left mysql_main without a TLS context: restore it
+ALTER INSTANCE RELOAD TLS;
+
+--let $assert_text = Galera SSL reload succeeds when only mysql_main fails
+--source include/assert_grep.inc
+
 # 3. Server ssl_cert points to a valid certificate, the file Galera was
 #    started with is corrupted: only the Galera reload fails.
 
-SET @orig_ssl_cert = @@global.ssl_cert;
 --replace_result $MYSQL_TEST_DIR MYSQL_TEST_DIR
 eval SET GLOBAL ssl_cert = '$MYSQL_TEST_DIR/std_data/server-cert.pem';
 
@@ -96,6 +112,13 @@ ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main;
 --let $assert_count = 4
 --source include/assert_grep.inc
 
+# Channel mysql_admin uses the admin_ssl_* options, which Galera never
+# reads, so it does not reload Galera SSL and succeeds here.
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_admin;
+
+--let $assert_text = Channel mysql_admin does not reload Galera SSL
+--source include/assert_grep.inc
+
 # The node keeps working with the previous Galera SSL context
 SELECT VARIABLE_VALUE = 'Synced' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_state_comment';
 SELECT VARIABLE_VALUE = 2 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_cluster_size';
@@ -114,7 +137,7 @@ ALTER INSTANCE RELOAD TLS FOR CHANNEL wsrep;
 
 --let $assert_text = Path mismatch is written to the error log
 --let $assert_select = Galera TLS was reloaded from the files it was started with
---let $assert_count = 2
+--let $assert_count = 3
 --source include/assert_grep.inc
 
 # Paths match again: no warning
