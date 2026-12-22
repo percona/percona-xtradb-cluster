@@ -4919,6 +4919,11 @@ int Query_log_event::do_apply_event(Relay_log_info const *rli,
   DBUG_EXECUTE_IF("simulate_error_in_ddl", error_code = 1051;);
   const int expected_error = error_code;
   int actual_error = 0;
+#ifdef WITH_WSREP
+  // The statement was not applied (it was filtered out, or its error is
+  // ignored), and the replica goes on
+  bool wsrep_statement_ignored = false;
+#endif /* WITH_WSREP */
   auto post_filters_actions_guard = create_scope_guard(
       [&]() { thd->rpl_thd_ctx.post_filters_actions().clear(); });
 
@@ -5412,10 +5417,18 @@ int Query_log_event::do_apply_event(Relay_log_info const *rli,
         we exit gracefully; otherwise we warn about the bad error and tell DBA
         to check/fix it.
       */
+#ifdef WITH_WSREP
+      if (mysql_test_parse_for_slave(thd)) {
+        clear_all_errors(
+            thd, const_cast<Relay_log_info *>(rli)); /* Can ignore query */
+        wsrep_statement_ignored = true;
+      } else {
+#else
       if (mysql_test_parse_for_slave(thd))
         clear_all_errors(
             thd, const_cast<Relay_log_info *>(rli)); /* Can ignore query */
       else {
+#endif /* WITH_WSREP */
 #ifdef WITH_WSREP
         rli->report(ERROR_LEVEL, ER_ERROR_ON_SOURCE,
                     ER_THD(thd, ER_ERROR_ON_SOURCE), expected_error,
@@ -5472,6 +5485,9 @@ int Query_log_event::do_apply_event(Relay_log_info const *rli,
       thd->get_stmt_da()->reset_diagnostics_area();
       // Flag drops for error-ignored DDL to advance execution coordinates.
       has_ddl_committed = false;
+#ifdef WITH_WSREP
+      wsrep_statement_ignored = true;
+#endif /* WITH_WSREP */
     }
     /*
       If we expected a non-zero error code, and we don't get the same error
@@ -5533,6 +5549,9 @@ int Query_log_event::do_apply_event(Relay_log_info const *rli,
             ER_THD_NONCONST(thd, expected_error), expected_error,
             thd->get_stmt_da()->message_text());
         clear_all_errors(thd, const_cast<Relay_log_info *>(rli));
+#ifdef WITH_WSREP
+        wsrep_statement_ignored = true;
+#endif /* WITH_WSREP */
       }
     }
     /*
@@ -5558,6 +5577,11 @@ int Query_log_event::do_apply_event(Relay_log_info const *rli,
                       get_type_str(), thd->get_stmt_da()->message_text());
       }
       has_ddl_committed = false;  // The same comments as above.
+#ifdef WITH_WSREP
+      // The statement failed, and the error is ignored or it is the expected
+      // one
+      if (actual_error) wsrep_statement_ignored = true;
+#endif /* WITH_WSREP */
       clear_all_errors(thd, const_cast<Relay_log_info *>(rli));
       thd->killed = THD::NOT_KILLED;
     }
@@ -5667,6 +5691,20 @@ end:
       !is_already_logged_transaction(thd)) {
     mysql_bin_log.gtid_end_transaction(thd);
   }
+
+#ifdef WITH_WSREP
+  /*
+    The replica decided to go on without the statement: above, or while the
+    statement was executed, where it was filtered out and the skip was
+    deferred. Now that the GTID of the transaction is handled, skip the
+    transaction in the async monitor, if the statement was the whole
+    transaction.
+  */
+  if (thd_take_deferred_skip_async_monitor_for_ignored_statement(thd))
+    wsrep_statement_ignored = true;
+  if (wsrep_statement_ignored)
+    thd_skip_async_monitor_for_ignored_statement(thd);
+#endif /* WITH_WSREP */
 
   if (thd->temporary_tables) detach_temp_tables_worker(thd, rli);
   /*
@@ -11790,16 +11828,6 @@ static enum_tbl_map_status check_table_map(Relay_log_info const *rli,
       }
     }
   }
-
-#ifdef WITH_WSREP
-  // This transaction is anyways going to be skipped. So skip the transaction
-  // in the async monitor as well
-  if (WSREP(rli->info_thd) &&
-      rli->info_thd->system_thread == SYSTEM_THREAD_SLAVE_WORKER &&
-      !thd_is_wsrep_applier && res == FILTERED_OUT) {
-    thd_skip_async_monitor(rli->info_thd);
-  }
-#endif /* WITH_WSREP */
 
   DBUG_PRINT("debug", ("check of table map ended up with: %u", res));
 

@@ -196,7 +196,6 @@
 #endif /* WITH_LOCK_ORDER */
 
 #ifdef WITH_WSREP
-#include "wsrep_async_monitor.h"
 #include "wsrep_binlog.h"
 #include "wsrep_mysqld.h"
 #include "wsrep_sst.h"
@@ -316,24 +315,10 @@ bool all_tables_not_ok(THD *thd, Table_ref *tables) {
   if (WSREP(thd) && thd->wsrep_applier &&
       wsrep_check_mode(WSREP_MODE_IGNORE_NATIVE_REPLICATION_FILTER_RULES))
     return false;
-
-  if (!rpl_filter->is_on()) return false;
-
-  bool ret = tables && !thd->sp_runtime_ctx &&
-             !rpl_filter->tables_ok(thd->db().str, tables);
-
-  // If this transaction is anyways going to be skipped, then skip the
-  // transaction in the async monitor as well
-  if (!ret && WSREP(thd) && thd->system_thread == SYSTEM_THREAD_SLAVE_WORKER &&
-      !thd->wsrep_applier) {
-    thd_skip_async_monitor(thd);
-  }
-  return ret;
-#else
+#endif
 
   return rpl_filter->is_on() && tables && !thd->sp_runtime_ctx &&
          !rpl_filter->tables_ok(thd->db().str, tables);
-#endif
 }
 
 bool is_normal_transaction_boundary_stmt(enum_sql_command sql_cmd) {
@@ -418,14 +403,6 @@ inline bool check_database_filters(THD *thd, const char *db,
     }
   }
 
-#ifdef WITH_WSREP
-  // This transaction is anyways going to be skipped. So skip the transaction
-  // in the async monitor as well
-  if (WSREP(thd) && thd->system_thread == SYSTEM_THREAD_SLAVE_WORKER &&
-      !thd->wsrep_applier && !db_ok) {
-    thd_skip_async_monitor(thd);
-  }
-#endif /* WITH_WSREP */
   return db_ok;
 }
 
@@ -3644,6 +3621,10 @@ int mysql_execute_command(THD *thd, bool first_level) {
   if (unlikely(thd->slave_thread)) {
     if (!check_database_filters(thd, thd->db().str, lex->sql_command)) {
       binlog_gtid_end_transaction(thd);
+#ifdef WITH_WSREP
+      // The statement is filtered out
+      thd_skip_async_monitor_for_ignored_statement(thd);
+#endif /* WITH_WSREP */
       return 0;
     }
 
@@ -3667,6 +3648,10 @@ int mysql_execute_command(THD *thd, bool first_level) {
           Returning success without producing any errors in this case.
         */
         binlog_gtid_end_transaction(thd);
+#ifdef WITH_WSREP
+        // The statement is filtered out
+        thd_skip_async_monitor_for_ignored_statement(thd);
+#endif /* WITH_WSREP */
         return 0;
       }
 
@@ -3703,6 +3688,10 @@ int mysql_execute_command(THD *thd, bool first_level) {
         /* we warn the slave SQL thread */
         my_error(ER_REPLICA_IGNORED_TABLE, MYF(0));
         binlog_gtid_end_transaction(thd);
+#ifdef WITH_WSREP
+        // The statement is filtered out
+        thd_skip_async_monitor_for_ignored_statement(thd);
+#endif /* WITH_WSREP */
         return 0;
       }
 
@@ -3731,6 +3720,10 @@ int mysql_execute_command(THD *thd, bool first_level) {
       /* we warn the slave SQL thread */
       my_error(ER_REPLICA_IGNORED_TABLE, MYF(0));
       binlog_gtid_end_transaction(thd);
+#ifdef WITH_WSREP
+      // The statement is filtered out
+      thd_skip_async_monitor_for_ignored_statement(thd);
+#endif /* WITH_WSREP */
       return 0;
     }
     /*

@@ -1,0 +1,79 @@
+include/assert.inc [replica_parallel_workers > 1]
+include/assert.inc [replica_preserve_commit_order is ON]
+include/assert.inc [gtid_mode is OFF]
+START REPLICA USER = 'root';
+Warnings:
+Note	1759	Sending passwords in plain text without SSL/TLS is extremely insecure.
+CREATE TABLE t1 (a INT PRIMARY KEY);
+#
+# Transactions which are filtered out do not block the ones which follow
+#
+CREATE TABLE ign1 (a INT PRIMARY KEY);
+CREATE USER u1;
+INSERT INTO ign1 VALUES (1);
+BEGIN;
+INSERT INTO ign1 VALUES (2);
+INSERT INTO ign1 VALUES (3);
+COMMIT;
+INSERT INTO t1 VALUES (1);
+include/assert.inc [The filtered out table is not on node_3]
+include/assert.inc [The filtered out user is not on node_3]
+include/assert.inc [The filtered out table is not on node_2]
+include/assert.inc [The filtered out user is not on node_2]
+include/assert.inc [The replica applier is running]
+#
+# DDL which passes the filters is ordered after the preceding transaction
+#
+SET GLOBAL debug = "+d,wsrep_before_prepare_before_async_monitor";
+SET GLOBAL debug = "+d,set_commit_parent_100";
+INSERT INTO t1 VALUES (11);
+SET DEBUG_SYNC = 'now WAIT_FOR wsrep_before_prepare_before_async_monitor.reached';
+SET GLOBAL debug = "-d,wsrep_before_prepare_before_async_monitor";
+SET GLOBAL debug = "+d,wsrep_to_isolation_begin_before_async_monitor";
+CREATE TABLE t2 (a INT PRIMARY KEY);
+SET GLOBAL debug = "-d,set_commit_parent_100";
+SET SESSION wsrep_sync_wait = 0;
+SET DEBUG_SYNC = 'now WAIT_FOR wsrep_to_isolation_begin_before_async_monitor.reached';
+SET GLOBAL debug = "-d,wsrep_to_isolation_begin_before_async_monitor";
+SET DEBUG_SYNC = 'now SIGNAL wsrep_to_isolation_begin_before_async_monitor.continue';
+SET SESSION wsrep_sync_wait = DEFAULT;
+SET DEBUG_SYNC = 'now SIGNAL wsrep_before_prepare_before_async_monitor.continue';
+SET DEBUG_SYNC = 'RESET';
+#
+# Transaction which is filtered out partly is ordered after the preceding transaction
+#
+SET GLOBAL debug = "+d,wsrep_before_prepare_before_async_monitor";
+SET GLOBAL debug = "+d,set_commit_parent_100";
+INSERT INTO t1 VALUES (12);
+SET DEBUG_SYNC = 'now WAIT_FOR wsrep_before_prepare_before_async_monitor.reached';
+SET GLOBAL debug = "-d,wsrep_before_prepare_before_async_monitor";
+BEGIN;
+INSERT INTO ign1 VALUES (4);
+INSERT INTO t1 VALUES (22);
+COMMIT;
+SET GLOBAL debug = "-d,set_commit_parent_100";
+SET SESSION wsrep_sync_wait = 0;
+SET SESSION wsrep_sync_wait = DEFAULT;
+SET DEBUG_SYNC = 'now SIGNAL wsrep_before_prepare_before_async_monitor.continue';
+SET DEBUG_SYNC = 'RESET';
+SELECT * FROM t1;
+a
+1
+11
+12
+22
+# Rows inserted into t1 and the DDL of t2, in the order of the binary log of node_3
+###   @1=1
+###   @1=11
+CREATE TABLE t2 (a INT PRIMARY KEY)
+###   @1=12
+###   @1=22
+include/assert.inc [The replica applier is running]
+DROP USER u1;
+DROP TABLE ign1;
+DROP TABLE t2;
+DROP TABLE t1;
+STOP REPLICA;
+RESET REPLICA ALL;
+CALL mtr.add_suppression("Pending to replicate MySQL GTID event");
+RESET BINARY LOGS AND GTIDS;

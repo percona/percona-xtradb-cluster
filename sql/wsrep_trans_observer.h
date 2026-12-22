@@ -276,11 +276,14 @@ static inline int wsrep_before_prepare(THD *thd, bool all) {
       THD_STAGE_INFO(thd, stage_wsrep_write_set_replicated);
     }
   }
-  /* If the transaction failed, the worker keeps its place in the monitor, also
-  when the transaction is going to be replayed, as the replay may end with a
-  certification failure and the transaction is retried then. If it is
-  replayed successfully, the place is given up when the replica worker
-  finishes the transaction. */
+  /* If the transaction failed, the worker keeps its place in the monitor, so
+  it is able to enter again when the transaction is retried.
+  The place is kept also when the transaction is going to be replayed. The
+  replay is done by a separate THD (see Wsrep_client_service::replay()), which
+  does not use the monitor, so nobody gives up the place on behalf of the
+  worker then. A group which ends successfully while the worker still holds
+  its place is not expected: Slave_worker::slave_worker_ends_group() reports
+  it and skips the transaction in the monitor. */
   thd_leave_async_monitor(thd, ret == 0);
   DBUG_RETURN(ret);
 }

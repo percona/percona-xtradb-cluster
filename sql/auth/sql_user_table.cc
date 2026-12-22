@@ -2434,6 +2434,10 @@ int open_grant_tables(THD *thd, Table_ref *tables, bool *transactional_tables) {
     if (!(thd->sp_runtime_ctx ||
           thd->rli_slave->rpl_filter->tables_ok(nullptr, tables))) {
       thd->mdl_context.release_transactional_locks();
+      // The statement is filtered out. Its GTID is handled later, by the
+      // code which sees the statement as executed successfully, so the
+      // transaction is skipped in the async monitor only after that.
+      thd_defer_skip_async_monitor_for_ignored_statement(thd);
       return 1;
     }
 

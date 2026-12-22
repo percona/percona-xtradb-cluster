@@ -1183,71 +1183,28 @@ void Slave_worker::slave_worker_ends_group(Log_event *ev, int error) {
 
 #ifdef WITH_WSREP
     /*
-      The group is done. Normally the worker has already left the async
-      monitor (or the group was skipped in it), see the LEFT case. The other
-      cases are rare: the group ended successfully, but its seqno still
-      occupies the monitor and it has to be removed, so it does not block the
-      groups which follow.
+      The group is done. The worker gives up its place in the async monitor
+      when the transaction is ordered in Galera, or where it is decided that
+      the transaction is not going to be ordered (see
+      thd_leave_async_monitor(), thd_skip_async_monitor() and
+      thd_skip_async_monitor_for_ignored_statement()). So it must not hold
+      the place here anymore.
     */
-    if (Wsrep_async_monitor *monitor = get_wsrep_async_monitor()) {
-      switch (m_wsrep_async_monitor_phase) {
-        case Wsrep_async_monitor_phase::ENTERED:
-          /*
-            The worker entered the monitor, so its seqno is at the head of
-            the queue and the groups which follow wait for it. The worker
-            leaves the monitor as soon as the transaction is ordered in
-            Galera (see thd_leave_async_monitor()). If the ordering fails,
-            the worker does not leave, so that it can enter again if the
-            transaction is retried.
-            Here the ordering failed, but the group ended successfully
-            anyway, without being retried, because the error was ignored
-            (e.g. by replica_skip_errors). For example, a DDL was killed after
-            it had entered the monitor, so its TOI was not started.
-            If the transaction has a GTID and the binary log is enabled, an
-            empty transaction is committed then for the GTID, and it is
-            ordered in Galera, so the worker leaves the monitor before it gets
-            here. So this happens when the transaction has no GTID (e.g.
-            gtid_mode=OFF) or the binary log is disabled on the replica (the
-            GTID is saved directly then).
-            The seqno is at the head of the queue, so the worker leaves the
-            monitor now.
-          */
-          monitor->leave(ptr_g->sequence_number);
-          break;
-        case Wsrep_async_monitor_phase::BYPASSED:
-          /*
-            The worker's thread was killed (e.g. BF aborted) before it
-            entered the monitor, so it bypassed the monitor, and still the
-            group ended successfully (the resulting error was ignored, e.g.
-            by replica_skip_errors). As in the ENTERED case, this happens when
-            the transaction has no GTID or the binary log is disabled on the
-            replica. The seqno is still scheduled, maybe behind other seqnos,
-            so it cannot leave the monitor. Skip it instead.
-          */
-          monitor->skip(ptr_g->sequence_number);
-          break;
-        case Wsrep_async_monitor_phase::SCHEDULED:
-          /*
-            Every transaction either tries to enter the monitor or is
-            skipped in it (e.g. when it is filtered out), so the group can
-            only get here with a bug. Do not let the seqno block the groups
-            which follow anyway.
-          */
-          WSREP_ERROR(
-              "Replica worker %lu finished the transaction with sequence "
-              "number %lld, but it neither entered nor was skipped in the "
-              "async monitor. Skipping it.",
-              id, ptr_g->sequence_number);
-          assert(false);
-          monitor->skip(ptr_g->sequence_number);
-          break;
-        case Wsrep_async_monitor_phase::LEFT:
-          // The normal path, nothing to do.
-        case Wsrep_async_monitor_phase::NONE:
-          break;
-      }
+    if (get_wsrep_async_monitor() &&
+        m_wsrep_async_monitor_phase != Wsrep_async_monitor_phase::LEFT &&
+        m_wsrep_async_monitor_phase != Wsrep_async_monitor_phase::NONE) {
+      WSREP_ERROR(
+          "Replica worker %lu finished the transaction with sequence number "
+          "%lld, but it still holds its place in the async monitor (phase "
+          "%d). Skipping it.",
+          id, ptr_g->sequence_number,
+          static_cast<int>(m_wsrep_async_monitor_phase));
+      assert(false);
+      // Do not let the seqno block the groups which follow.
+      wsrep_async_monitor_skip();
     }
     m_wsrep_async_monitor_phase = Wsrep_async_monitor_phase::NONE;
+    m_wsrep_async_monitor_skip_deferred = false;
 #endif /* WITH_WSREP */
 
     ptr_g->group_master_log_pos = get_group_master_log_pos();
@@ -1263,6 +1220,7 @@ void Slave_worker::slave_worker_ends_group(Log_event *ev, int error) {
     // The group is given up. Unless the worker is stopping, the monitor is
     // cancelled below.
     m_wsrep_async_monitor_phase = Wsrep_async_monitor_phase::NONE;
+    m_wsrep_async_monitor_skip_deferred = false;
 #endif /* WITH_WSREP */
     if (running_status != STOP_ACCEPTED) {
       // tagging as exiting so Coordinator won't be able synchronize with it
@@ -1774,6 +1732,10 @@ static int64 get_sequence_number(Log_event *ev) {
 bool Slave_worker::wsrep_async_monitor_enter() {
   Wsrep_async_monitor *monitor = get_wsrep_async_monitor();
   if (!monitor) return true;
+  // The group does not hold a place in the monitor anymore (e.g. its
+  // statement was skipped), so there is nothing to wait for.
+  if (m_wsrep_async_monitor_phase == Wsrep_async_monitor_phase::LEFT)
+    return true;
   auto seqno = sequence_number();
   assert(seqno > 0);
   // TODO: If requied, we must set current_mutex and current_cond here
@@ -1784,7 +1746,13 @@ bool Slave_worker::wsrep_async_monitor_enter() {
   // the condition registered with enter_cond(), so the monitor's wait would
   // have to be registered there, and then check whether the thread was
   // killed.
-  if (!monitor->enter(seqno)) return false;
+  if (!monitor->enter(seqno)) {
+    // The monitor was cancelled: it does not order anything anymore. The
+    // transaction is not going to be ordered, so give up its place.
+    monitor->skip(seqno);
+    m_wsrep_async_monitor_phase = Wsrep_async_monitor_phase::LEFT;
+    return false;
+  }
   m_wsrep_async_monitor_phase = Wsrep_async_monitor_phase::ENTERED;
   return true;
 }
@@ -1813,6 +1781,12 @@ void Slave_worker::wsrep_async_monitor_leave() {
 }
 
 void Slave_worker::wsrep_async_monitor_skip() {
+  // Nothing to do if the group does not hold a place in the monitor (e.g.
+  // an empty transaction was ordered in Galera for its GTID, and the worker
+  // has left the monitor already).
+  if (m_wsrep_async_monitor_phase == Wsrep_async_monitor_phase::NONE ||
+      m_wsrep_async_monitor_phase == Wsrep_async_monitor_phase::LEFT)
+    return;
   Wsrep_async_monitor *monitor = get_wsrep_async_monitor();
   if (!monitor) return;
   auto seqno = sequence_number();

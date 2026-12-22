@@ -908,9 +908,25 @@ class Slave_worker : public Relay_log_info {
   /// follow.
   void wsrep_async_monitor_leave();
 
-  /// The transaction is not going to be ordered in Galera (e.g. it was filtered
-  /// out), make room for the groups which follow.
+  /// The transaction is not going to be ordered in Galera (e.g. it was
+  /// filtered out), make room for the groups which follow. Nothing happens
+  /// if the group does not hold a place in the monitor.
   void wsrep_async_monitor_skip();
+
+  /// A statement of the current group was filtered out at a place where its
+  /// GTID is not handled yet. Remember it, so the transaction is skipped in
+  /// the monitor later, when the GTID is handled.
+  void wsrep_async_monitor_defer_skip() {
+    m_wsrep_async_monitor_skip_deferred = true;
+  }
+
+  /// @return true if wsrep_async_monitor_defer_skip() was called since the
+  ///         last call of this method. The mark is cleared.
+  bool wsrep_async_monitor_take_deferred_skip() {
+    const bool deferred = m_wsrep_async_monitor_skip_deferred;
+    m_wsrep_async_monitor_skip_deferred = false;
+    return deferred;
+  }
 
  private:
   /// How far the current group got in the async monitor
@@ -989,6 +1005,8 @@ class Slave_worker : public Relay_log_info {
 #ifdef WITH_WSREP
   Wsrep_async_monitor_phase m_wsrep_async_monitor_phase =
       Wsrep_async_monitor_phase::NONE;
+  /// See wsrep_async_monitor_defer_skip()
+  bool m_wsrep_async_monitor_skip_deferred = false;
 #endif /* WITH_WSREP */
 
   Slave_worker &operator=(const Slave_worker &info);

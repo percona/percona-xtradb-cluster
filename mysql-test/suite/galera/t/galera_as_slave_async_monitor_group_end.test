@@ -2,22 +2,23 @@
 # A PXC node acting as an async replica with parallel workers orders the
 # replicated transactions in Galera through Wsrep_async_monitor.
 #
-# Check that a replica worker which finishes a transaction without leaving
-# the monitor removes the transaction from it, so the transactions which
-# follow are not blocked.
+# Check that a replica worker which goes on without a transaction, while the
+# transaction still holds its place in the monitor, skips the transaction in
+# the monitor, so the transactions which follow are not blocked.
 #
 # This happens when the attempt to order the transaction in Galera fails, but
 # the resulting error is ignored (replica_skip_errors) and no empty transaction
 # is committed in Galera for the GTID of the transaction: the transaction has
 # no GTID (gtid_mode=OFF here) or the binary log is disabled on the replica.
 # Here a DDL is killed, so its TOI
-# is not started and it fails with ER_QUERY_INTERRUPTED, which is ignored:
-# - after it entered the monitor: the worker leaves the monitor at the end of
-#   the transaction,
-# - before it entered the monitor: the worker skips the transaction in the
-#   monitor at the end of the transaction. Another transaction, which
-#   precedes the DDL, is still in the monitor then, so the DDL is not the
-#   next one to leave it.
+# is not started and it fails with ER_QUERY_INTERRUPTED, which is ignored.
+# The worker skips the transaction in the monitor right where the error is
+# ignored, before the transaction ends:
+# - after it entered the monitor: the DDL is the next one to be ordered, so
+#   it is removed from the monitor,
+# - before it entered the monitor: another transaction, which precedes the
+#   DDL, is still in the monitor then, so the DDL is not the next one to be
+#   ordered. It is marked as skipped and removed when its turn comes.
 #
 # suite/galera/galera_2nodes_as_slave.cnf describes the setup of the nodes:
 # node_1 is the async source, node_2 is a PXC node and the async replica,

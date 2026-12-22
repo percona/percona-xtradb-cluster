@@ -3031,6 +3031,24 @@ void thd_skip_async_monitor(THD *thd) {
     sw->wsrep_async_monitor_skip();
 }
 
+void thd_skip_async_monitor_for_ignored_statement(THD *thd) {
+  // The transaction goes on, it is ordered when it commits. OPTION_BEGIN is
+  // checked and not THD::in_multi_stmt_transaction_mode(), because a DDL is
+  // executed with autocommit disabled.
+  if (thd->variables.option_bits & OPTION_BEGIN) return;
+  thd_skip_async_monitor(thd);
+}
+
+void thd_defer_skip_async_monitor_for_ignored_statement(THD *thd) {
+  if (Slave_worker *sw = async_monitor_worker(thd))
+    sw->wsrep_async_monitor_defer_skip();
+}
+
+bool thd_take_deferred_skip_async_monitor_for_ignored_statement(THD *thd) {
+  Slave_worker *sw = async_monitor_worker(thd);
+  return sw && sw->wsrep_async_monitor_take_deferred_skip();
+}
+
 int wsrep_to_isolation_begin(THD *thd, const char *db_, const char *table_,
                              const Table_ref *table_list,
                              dd::Tablespace_table_ref_vec *trefs,

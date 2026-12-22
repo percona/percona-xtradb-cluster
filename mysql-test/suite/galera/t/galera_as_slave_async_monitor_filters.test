@@ -1,0 +1,243 @@
+#
+# A PXC node acting as an async replica with parallel workers orders the
+# replicated transactions in Galera through Wsrep_async_monitor.
+#
+# Check how it works together with the replication filters:
+# - a transaction which is filtered out is skipped in the monitor, so it does
+#   not block the transactions which follow,
+# - a transaction which passes the filters keeps its place in the monitor, so
+#   it is ordered in Galera after the transactions which precede it. That
+#   holds also for a transaction which is filtered out only partly.
+#
+# The replica replicates the tables test.t% only. The transactions have no
+# GTID (gtid_mode=OFF), so no empty transaction is ordered in Galera for
+# a transaction which is filtered out.
+#
+# suite/galera/galera_2nodes_as_slave.cnf describes the setup of the nodes:
+# node_1 is the async source, node_2 is a PXC node and the async replica,
+# node_3 is a PXC node.
+#
+
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source include/have_log_bin.inc
+--source include/force_restart.inc
+
+#
+# As node #1 is not a Galera node, we connect to node #2 in order to run include/galera_cluster.inc
+#
+--connect node_2a, 127.0.0.1, root, , test, $NODE_MYPORT_2
+--source include/galera_cluster_master_slave.inc
+--disconnect node_2a
+
+--connect node_3, 127.0.0.1, root, , test, $NODE_MYPORT_3
+--connect node_1a, 127.0.0.1, root, , test, $NODE_MYPORT_1
+
+--connection node_2
+--let $assert_text = replica_parallel_workers > 1
+--let $assert_cond = "[SHOW VARIABLES LIKE "replica_parallel_workers", Value, 1]" > 1
+--source include/assert.inc
+
+--let $assert_text = replica_preserve_commit_order is ON
+--let $assert_cond = "[SHOW VARIABLES LIKE "replica_preserve_commit_order", Value, 1]" = "ON"
+--source include/assert.inc
+
+--let $assert_text = gtid_mode is OFF
+--let $assert_cond = "[SHOW VARIABLES LIKE "gtid_mode", Value, 1]" = "OFF"
+--source include/assert.inc
+
+--disable_query_log
+--eval CHANGE REPLICATION SOURCE TO SOURCE_HOST = '127.0.0.1', SOURCE_PORT = $NODE_MYPORT_1;
+--enable_query_log
+START REPLICA USER = 'root';
+
+--connection node_1
+CREATE TABLE t1 (a INT PRIMARY KEY);
+
+--connection node_3
+--let $wait_condition = SELECT COUNT(*) = 1 FROM information_schema.tables WHERE table_schema = 'test' AND table_name = 't1'
+--source include/wait_condition.inc
+
+# node_3 commits the write sets in the order in which they were ordered in
+# Galera. Remember where its binary log is now, to check that order later.
+--let $binlog_file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+--let $binlog_start = query_get_value(SHOW BINARY LOG STATUS, Position, 1)
+
+--echo #
+--echo # Transactions which are filtered out do not block the ones which follow
+--echo #
+--connection node_1
+# DDL
+CREATE TABLE ign1 (a INT PRIMARY KEY);
+# Account management statement
+CREATE USER u1;
+# DML
+INSERT INTO ign1 VALUES (1);
+# Multi-statement transaction
+BEGIN;
+INSERT INTO ign1 VALUES (2);
+INSERT INTO ign1 VALUES (3);
+COMMIT;
+INSERT INTO t1 VALUES (1);
+
+--connection node_3
+--let $wait_condition = SELECT COUNT(*) = 1 FROM t1 WHERE a = 1
+--source include/wait_condition.inc
+
+--let $assert_text = The filtered out table is not on node_3
+--let $assert_cond = [SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = "test" AND table_name = "ign1"] = 0
+--source include/assert.inc
+
+--let $assert_text = The filtered out user is not on node_3
+--let $assert_cond = [SELECT COUNT(*) FROM mysql.user WHERE user = "u1"] = 0
+--source include/assert.inc
+
+--connection node_2
+--let $assert_text = The filtered out table is not on node_2
+--let $assert_cond = [SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = "test" AND table_name = "ign1"] = 0
+--source include/assert.inc
+
+--let $assert_text = The filtered out user is not on node_2
+--let $assert_cond = [SELECT COUNT(*) FROM mysql.user WHERE user = "u1"] = 0
+--source include/assert.inc
+
+--let $assert_text = The replica applier is running
+--let $assert_cond = "[SELECT SERVICE_STATE FROM performance_schema.replication_applier_status, SERVICE_STATE, 1]" = "ON"
+--source include/assert.inc
+
+--let $i = 1
+while ($i <= 2)
+{
+  if ($i == 1)
+  {
+    --echo #
+    --echo # DDL which passes the filters is ordered after the preceding transaction
+    --echo #
+  }
+  if ($i == 2)
+  {
+    --echo #
+    --echo # Transaction which is filtered out partly is ordered after the preceding transaction
+    --echo #
+  }
+
+  # The replica worker which applies the first transaction stops before it
+  # enters the async monitor
+  --connection node_2
+  SET GLOBAL debug = "+d,wsrep_before_prepare_before_async_monitor";
+
+  # Two transactions with the same commit parent, so they are applied in
+  # parallel by two replica workers
+  --connection node_1
+  SET GLOBAL debug = "+d,set_commit_parent_100";
+  --eval INSERT INTO t1 VALUES (1$i)
+
+  --connection node_2
+  SET DEBUG_SYNC = 'now WAIT_FOR wsrep_before_prepare_before_async_monitor.reached';
+  SET GLOBAL debug = "-d,wsrep_before_prepare_before_async_monitor";
+
+  if ($i == 1)
+  {
+    # The replica worker which applies the DDL stops right before it enters
+    # the async monitor
+    SET GLOBAL debug = "+d,wsrep_to_isolation_begin_before_async_monitor";
+  }
+
+  --connection node_1a
+  if ($i == 1)
+  {
+    CREATE TABLE t2 (a INT PRIMARY KEY);
+  }
+  if ($i == 2)
+  {
+    BEGIN;
+    INSERT INTO ign1 VALUES (4);
+    INSERT INTO t1 VALUES (22);
+    COMMIT;
+  }
+
+  --connection node_1
+  SET GLOBAL debug = "-d,set_commit_parent_100";
+
+  # The second transaction is applied by another replica worker, while the
+  # first one is not ordered in Galera yet. Let the second one get as far as
+  # it can before the first one is released.
+  # Do not wait for the node to be in sync here: if the second transaction
+  # was ordered in Galera before the first one, the node could not apply it
+  # until the first transaction is released.
+  --connection node_2
+  SET SESSION wsrep_sync_wait = 0;
+  if ($i == 1)
+  {
+    # The DDL goes on and enters the async monitor, where it has to wait for
+    # its turn
+    SET DEBUG_SYNC = 'now WAIT_FOR wsrep_to_isolation_begin_before_async_monitor.reached';
+    SET GLOBAL debug = "-d,wsrep_to_isolation_begin_before_async_monitor";
+    SET DEBUG_SYNC = 'now SIGNAL wsrep_to_isolation_begin_before_async_monitor.continue';
+  }
+  if ($i == 2)
+  {
+    # A DML waits for the preceding transaction to commit before it tries to
+    # order its write set in Galera (replica_preserve_commit_order)
+    --let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE NAME = 'thread/sql/replica_worker' AND PROCESSLIST_STATE = 'Waiting for preceding transaction to commit'
+    --source include/wait_condition.inc
+  }
+  SET SESSION wsrep_sync_wait = DEFAULT;
+
+  SET DEBUG_SYNC = 'now SIGNAL wsrep_before_prepare_before_async_monitor.continue';
+
+  --connection node_3
+  --let $wait_condition = SELECT COUNT(*) = 1 FROM t1 WHERE a = 1$i
+  --source include/wait_condition.inc
+  if ($i == 1)
+  {
+    --let $wait_condition = SELECT COUNT(*) = 1 FROM information_schema.tables WHERE table_schema = 'test' AND table_name = 't2'
+  }
+  if ($i == 2)
+  {
+    --let $wait_condition = SELECT COUNT(*) = 1 FROM t1 WHERE a = 22
+  }
+  --source include/wait_condition.inc
+
+  --connection node_2
+  SET DEBUG_SYNC = 'RESET';
+
+  --inc $i
+}
+
+--connection node_3
+SELECT * FROM t1;
+
+# The DDL (t2) and the transaction which was filtered out partly (22) were
+# ordered in Galera after the transactions which precede them (11 and 12)
+--echo # Rows inserted into t1 and the DDL of t2, in the order of the binary log of node_3
+--exec $MYSQL_BINLOG --read-from-remote-server --host=127.0.0.1 --port=$NODE_MYPORT_3 --user=root --start-position=$binlog_start --to-last-log --verbose $binlog_file | grep -E '^###   @1=|^CREATE TABLE t2'
+
+--connection node_2
+--let $assert_text = The replica applier is running
+--let $assert_cond = "[SELECT SERVICE_STATE FROM performance_schema.replication_applier_status, SERVICE_STATE, 1]" = "ON"
+--source include/assert.inc
+
+#
+# Cleanup
+#
+--connection node_1
+DROP USER u1;
+DROP TABLE ign1;
+DROP TABLE t2;
+DROP TABLE t1;
+--disconnect node_1a
+
+--connection node_2
+--let $wait_condition = SELECT COUNT(*) = 0 FROM information_schema.tables WHERE table_schema = 'test' AND table_name = 't1'
+--source include/wait_condition.inc
+
+STOP REPLICA;
+RESET REPLICA ALL;
+
+# A transaction which is filtered out is not replicated to the cluster, so
+# the GTID event captured for it is dropped
+CALL mtr.add_suppression("Pending to replicate MySQL GTID event");
+
+--connection node_1
+RESET BINARY LOGS AND GTIDS;

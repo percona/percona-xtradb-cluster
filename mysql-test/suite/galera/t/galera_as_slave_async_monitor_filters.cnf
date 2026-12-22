@@ -1,0 +1,11 @@
+!include ../galera_2nodes_as_slave.cnf
+
+[mysqld]
+gtid-mode=OFF
+log-bin=mysqld-bin
+log-slave-updates
+binlog-format=ROW
+wsrep_debug=1
+
+[mysqld.2]
+replicate-wild-do-table=test.t%

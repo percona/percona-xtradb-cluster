@@ -465,10 +465,52 @@ void thd_leave_async_monitor(THD *thd, bool ordered);
 
 /*
   To be called by a replica worker whose transaction is not going to be
-  ordered in Galera (e.g. it is filtered out), so it does not block the
-  transactions which follow in the async monitor. Other threads are ignored.
+  ordered in Galera (e.g. its GTID has already been executed), so it does not
+  block the transactions which follow in the async monitor. Other threads are
+  ignored.
 */
 void thd_skip_async_monitor(THD *thd);
+
+/*
+  To be called by a replica worker where it decides not to apply a statement:
+  the statement is filtered out by the replication filters, or it failed and
+  the error is ignored.
+
+  A statement which is a transaction on its own (e.g. a DDL) is not going to
+  be ordered in Galera, so the transaction is skipped in the async monitor.
+  Call it after the GTID of the transaction is handled: if the transaction
+  has a GTID and the binary log is enabled, an empty transaction is ordered
+  in Galera for the GTID. The worker has left the monitor then, and there is
+  nothing to skip.
+
+  A statement of a multi-statement transaction is not the whole transaction,
+  so nothing is done for it: the transaction is ordered when it commits, also
+  when all its statements were filtered out (it is empty then).
+*/
+void thd_skip_async_monitor_for_ignored_statement(THD *thd);
+
+/*
+  To be called by a replica worker instead of
+  thd_skip_async_monitor_for_ignored_statement(), where a statement is
+  filtered out, but the GTID of the transaction is handled only later and
+  the code which handles it cannot tell that the statement was filtered out
+  (an account management statement is reported as executed successfully).
+
+  The transaction is not skipped in the async monitor here. It is only
+  marked, and Query_log_event::do_apply_event() skips it after the GTID is
+  handled. If the transaction was skipped here, the empty transaction which
+  is ordered in Galera for the GTID would not wait for its turn in the
+  monitor.
+*/
+void thd_defer_skip_async_monitor_for_ignored_statement(THD *thd);
+
+/*
+  @return true if thd_defer_skip_async_monitor_for_ignored_statement() was
+          called for the statement which the replica worker has just
+          executed. The mark is cleared.
+*/
+[[nodiscard]] bool thd_take_deferred_skip_async_monitor_for_ignored_statement(
+    THD *thd);
 
 class Alter_info;
 int wsrep_to_isolation_begin(THD *thd, const char *db_, const char *table_,
