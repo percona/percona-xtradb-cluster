@@ -1,0 +1,86 @@
+# restart
+CALL mtr.add_suppression("Setting parameter 'socket.ssl_reload' to '1' failed");
+CALL mtr.add_suppression("Set options returned");
+CALL mtr.add_suppression("Galera TLS is reloaded from the files Galera was started with");
+CALL mtr.add_suppression("ALTER INSTANCE RELOAD TLS refused");
+CALL mtr.add_suppression("SSL error: Unable to get certificate from");
+CALL mtr.add_suppression("Failed to set up SSL because of the following SSL library error");
+CALL mtr.add_suppression("Failed to set up TLS");
+CALL mtr.add_suppression("Internal TLS error");
+CALL mtr.add_suppression("CA certificate/certficates is invalid");
+CALL mtr.add_suppression("Server certificate .* verification has failed");
+SELECT @@global.pxc_encrypt_cluster_traffic;
+@@global.pxc_encrypt_cluster_traffic
+1
+ALTER INSTANCE RELOAD TLS;
+ALTER INSTANCE RELOAD TLS NO ROLLBACK ON ERROR;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL wsrep_only;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main_only;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_admin;
+include/assert_grep.inc [No Galera SSL reload failures with valid files]
+SET GLOBAL ssl_crl = 'no_such_crl.pem';
+ALTER INSTANCE RELOAD TLS;
+ERROR HY000: Failed to set up SSL because of the following SSL library error: SSL_CTX_set_default_verify_paths failed
+ALTER INSTANCE RELOAD TLS NO ROLLBACK ON ERROR;
+Warnings:
+Warning	3888	Failed to set up SSL because of the following SSL library error: SSL_CTX_set_default_verify_paths failed
+SET GLOBAL ssl_crl = DEFAULT;
+ALTER INSTANCE RELOAD TLS;
+include/assert_grep.inc [Galera SSL reload does not fail when only mysql_main fails]
+ALTER INSTANCE RELOAD TLS FOR CHANNEL wsrep_only;
+ERROR HY000: Failed to set up SSL because of the following SSL library error: Failed to reload TLS for channel wsrep_only, see error log
+include/assert_grep.inc [Galera rejects the corrupted certificate]
+ALTER INSTANCE RELOAD TLS;
+ERROR HY000: Failed to set up SSL because of the following SSL library error: Unable to get certificate
+include/assert_grep.inc [Galera SSL reload is not attempted when mysql_main fails]
+ALTER INSTANCE RELOAD TLS NO ROLLBACK ON ERROR;
+ERROR HY000: Failed to set up SSL because of the following SSL library error: Reloading TLS failed for channel mysql_main (see the warning) and for channel wsrep_only, see error log
+SHOW WARNINGS;
+Level	Code	Message
+Warning	3888	Failed to set up SSL because of the following SSL library error: Unable to get certificate
+Error	3888	Failed to set up SSL because of the following SSL library error: Reloading TLS failed for channel mysql_main (see the warning) and for channel wsrep_only, see error log
+include/assert_grep.inc [Galera SSL reload is attempted with NO ROLLBACK ON ERROR]
+SELECT VARIABLE_VALUE = 'Synced' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_state_comment';
+VARIABLE_VALUE = 'Synced'
+1
+SELECT VARIABLE_VALUE = 2 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_cluster_size';
+VARIABLE_VALUE = 2
+1
+ALTER INSTANCE RELOAD TLS;
+SET @orig_ssl_cert = @@global.ssl_cert;
+SET GLOBAL ssl_cert = 'MYSQL_TEST_DIR/std_data/server-cert.pem';
+ALTER INSTANCE RELOAD TLS;
+ERROR HY000: Failed to set up SSL because of the following SSL library error: Nothing was reloaded, because Galera was started with other files than the current ssl_cert (see error log). Restart the server to use the new files for both, or use FOR CHANNEL mysql_main_only to reload only mysql_main
+ALTER INSTANCE RELOAD TLS NO ROLLBACK ON ERROR;
+ERROR HY000: Failed to set up SSL because of the following SSL library error: Nothing was reloaded, because Galera was started with other files than the current ssl_cert (see error log). Restart the server to use the new files for both, or use FOR CHANNEL mysql_main_only to reload only mysql_main
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main;
+ERROR HY000: Failed to set up SSL because of the following SSL library error: Nothing was reloaded, because Galera was started with other files than the current ssl_cert (see error log). Restart the server to use the new files for both, or use FOR CHANNEL mysql_main_only to reload only mysql_main
+include/assert_grep.inc [Refused reloads are written to the error log]
+# mysql_main still uses the old file
+SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Current_tls_cert';
+VARIABLE_VALUE
+MYSQLTEST_VARDIR/tmp/galera_reload_enc_cert.pem
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_admin;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL wsrep_only;
+Warnings:
+Warning	1105	Galera TLS is reloaded from the files Galera was started with, which differ from the current server settings: ssl_cert='MYSQL_TEST_DIR/std_data/server-cert.pem' (Galera uses 'MYSQLTEST_VARDIR/tmp/galera_reload_enc_cert.pem'). A server restart is needed for Galera to use them
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main_only;
+# mysql_main uses the new file
+SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Current_tls_cert';
+VARIABLE_VALUE
+MYSQL_TEST_DIR/std_data/server-cert.pem
+include/assert_grep.inc [No new Galera SSL reload failures]
+SET GLOBAL ssl_cert = @orig_ssl_cert;
+ALTER INSTANCE RELOAD TLS;
+# restart
+SELECT @@global.wsrep_provider;
+@@global.wsrep_provider
+none
+ALTER INSTANCE RELOAD TLS;
+ALTER INSTANCE RELOAD TLS NO ROLLBACK ON ERROR;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main_only;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL wsrep_only;
+ERROR HY000: Failed to set up SSL because of the following SSL library error: Failed to reload TLS for channel wsrep_only: wsrep provider is not loaded
+# restart

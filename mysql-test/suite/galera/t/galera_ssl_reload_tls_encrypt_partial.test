@@ -1,0 +1,35 @@
+#
+# Plain ALTER INSTANCE RELOAD TLS with pxc_encrypt_cluster_traffic=ON when
+# mysql_main is reloaded and then Galera fails.
+#
+# Both reloads read the same files, so the Galera failure is simulated. The
+# statement returns an error saying that mysql_main was reloaded, and channel
+# wsrep_only repeats the missing part.
+#
+
+--source include/have_debug.inc
+--source include/galera_cluster.inc
+
+--connection node_1
+SELECT @@global.pxc_encrypt_cluster_traffic;
+
+# Current_tls_cipher shows whether mysql_main was reloaded
+SET GLOBAL ssl_cipher = 'ECDHE-RSA-AES256-GCM-SHA384';
+
+SET GLOBAL debug = '+d,wsrep_reload_ssl_fail';
+--error ER_DA_SSL_LIBRARY_ERROR
+ALTER INSTANCE RELOAD TLS;
+--error ER_DA_SSL_LIBRARY_ERROR
+ALTER INSTANCE RELOAD TLS NO ROLLBACK ON ERROR;
+--error ER_DA_SSL_LIBRARY_ERROR
+ALTER INSTANCE RELOAD TLS FOR CHANNEL wsrep_only;
+# Galera is not involved
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main_only;
+SET GLOBAL debug = '-d,wsrep_reload_ssl_fail';
+
+SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Current_tls_cipher';
+
+ALTER INSTANCE RELOAD TLS FOR CHANNEL wsrep_only;
+
+SET GLOBAL ssl_cipher = DEFAULT;
+ALTER INSTANCE RELOAD TLS;

@@ -1,0 +1,214 @@
+#
+# Test ALTER INSTANCE RELOAD TLS with pxc_encrypt_cluster_traffic=ON.
+#
+# With pxc_encrypt_cluster_traffic=ON, Galera SSL (socket.ssl_ca,
+# socket.ssl_cert, socket.ssl_key) is configured from the server
+# ssl_ca/ssl_cert/ssl_key at startup. So plain ALTER INSTANCE RELOAD TLS and
+# FOR CHANNEL mysql_main reload both mysql_main and Galera, if a wsrep
+# provider is configured. mysql_main_only and wsrep_only reload one of them.
+#
+# Galera keeps the file paths from startup. If the server options name other
+# files now, reloading both is refused and nothing is reloaded.
+#
+
+--source include/galera_cluster.inc
+
+--let $ssl_ca = $MYSQLTEST_VARDIR/tmp/galera_reload_enc_ca.pem
+--let $ssl_cert = $MYSQLTEST_VARDIR/tmp/galera_reload_enc_cert.pem
+--let $ssl_key = $MYSQLTEST_VARDIR/tmp/galera_reload_enc_key.pem
+--let $error_log = $MYSQLTEST_VARDIR/log/mysqld.1.err
+
+--connection node_1
+
+# 1. Restart node #1 with the SSL files placed in a writable location.
+#    Galera SSL is configured from them by pxc_encrypt_cluster_traffic.
+
+--copy_file $MYSQL_TEST_DIR/std_data/cacert.pem $ssl_ca
+--copy_file $MYSQL_TEST_DIR/std_data/server-cert.pem $ssl_cert
+--copy_file $MYSQL_TEST_DIR/std_data/server-key.pem $ssl_key
+
+--source include/shutdown_mysqld.inc
+--let $do_not_echo_parameters = 1
+--let $start_mysqld_params = --wsrep-cluster-address=gcomm://127.0.0.1:$NODE_GALERAPORT_2 --ssl-ca=$ssl_ca --ssl-cert=$ssl_cert --ssl-key=$ssl_key
+--source include/start_mysqld.inc
+--source include/wait_until_connected_again.inc
+--let $do_not_echo_parameters = 0
+
+--let $wait_condition = SELECT VARIABLE_VALUE = 'Synced' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_state_comment'
+--source include/wait_condition.inc
+--let $wait_condition = SELECT VARIABLE_VALUE = 2 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_cluster_size'
+--source include/wait_condition.inc
+
+# Add suppressions only now: if node #1 rejoined through SST, suppressions
+# added before the restart would have been replaced with node #2's data.
+CALL mtr.add_suppression("Setting parameter 'socket.ssl_reload' to '1' failed");
+CALL mtr.add_suppression("Set options returned");
+CALL mtr.add_suppression("Galera TLS is reloaded from the files Galera was started with");
+CALL mtr.add_suppression("ALTER INSTANCE RELOAD TLS refused");
+CALL mtr.add_suppression("SSL error: Unable to get certificate from");
+CALL mtr.add_suppression("Failed to set up SSL because of the following SSL library error");
+CALL mtr.add_suppression("Failed to set up TLS");
+CALL mtr.add_suppression("Internal TLS error");
+CALL mtr.add_suppression("CA certificate/certficates is invalid");
+CALL mtr.add_suppression("Server certificate .* verification has failed");
+
+SELECT @@global.pxc_encrypt_cluster_traffic;
+
+# 2. Valid SSL files: all forms succeed
+
+ALTER INSTANCE RELOAD TLS;
+ALTER INSTANCE RELOAD TLS NO ROLLBACK ON ERROR;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL wsrep_only;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main_only;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_admin;
+
+--let $assert_file = $error_log
+--let $assert_select = Setting parameter 'socket.ssl_reload' to '1' failed
+--let $assert_only_after = CURRENT_TEST: galera.galera_ssl_reload_tls_encrypt
+--let $assert_text = No Galera SSL reload failures with valid files
+--let $assert_count = 0
+--source include/assert_grep.inc
+
+# 3. Only mysql_main fails (Galera does not use ssl_crl). Without NO ROLLBACK
+#    ON ERROR Galera is not reloaded. With it the mysql_main failure is only
+#    a warning, Galera is reloaded and the statement succeeds.
+
+SET GLOBAL ssl_crl = 'no_such_crl.pem';
+--error ER_DA_SSL_LIBRARY_ERROR
+ALTER INSTANCE RELOAD TLS;
+ALTER INSTANCE RELOAD TLS NO ROLLBACK ON ERROR;
+SET GLOBAL ssl_crl = DEFAULT;
+# NO ROLLBACK ON ERROR left mysql_main without a TLS context: restore it
+ALTER INSTANCE RELOAD TLS;
+
+--let $assert_text = Galera SSL reload does not fail when only mysql_main fails
+--source include/assert_grep.inc
+
+# 4. The certificate file is corrupted: both reloads fail
+
+--remove_file $ssl_cert
+--write_file $ssl_cert END_OF_FILE
+This is not a certificate
+END_OF_FILE
+
+--error ER_DA_SSL_LIBRARY_ERROR
+ALTER INSTANCE RELOAD TLS FOR CHANNEL wsrep_only;
+
+--let $assert_text = Galera rejects the corrupted certificate
+--let $assert_count = 1
+--source include/assert_grep.inc
+
+--error ER_DA_SSL_LIBRARY_ERROR
+ALTER INSTANCE RELOAD TLS;
+
+--let $assert_text = Galera SSL reload is not attempted when mysql_main fails
+--source include/assert_grep.inc
+
+# NO ROLLBACK ON ERROR does not apply to Galera: the statement fails
+--error ER_DA_SSL_LIBRARY_ERROR
+ALTER INSTANCE RELOAD TLS NO ROLLBACK ON ERROR;
+SHOW WARNINGS;
+
+--let $assert_text = Galera SSL reload is attempted with NO ROLLBACK ON ERROR
+--let $assert_count = 2
+--source include/assert_grep.inc
+
+# The node keeps working with the previous Galera SSL context
+SELECT VARIABLE_VALUE = 'Synced' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_state_comment';
+SELECT VARIABLE_VALUE = 2 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_cluster_size';
+
+--remove_file $ssl_cert
+--copy_file $MYSQL_TEST_DIR/std_data/server-cert.pem $ssl_cert
+ALTER INSTANCE RELOAD TLS;
+
+# 5. Server ssl_cert names another file than Galera was started with.
+#    Reloading both is refused before anything is reloaded.
+
+SET @orig_ssl_cert = @@global.ssl_cert;
+--replace_result $MYSQL_TEST_DIR MYSQL_TEST_DIR
+eval SET GLOBAL ssl_cert = '$MYSQL_TEST_DIR/std_data/server-cert.pem';
+
+--error ER_DA_SSL_LIBRARY_ERROR
+ALTER INSTANCE RELOAD TLS;
+--error ER_DA_SSL_LIBRARY_ERROR
+ALTER INSTANCE RELOAD TLS NO ROLLBACK ON ERROR;
+--error ER_DA_SSL_LIBRARY_ERROR
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main;
+
+--let $assert_text = Refused reloads are written to the error log
+--let $assert_select = ALTER INSTANCE RELOAD TLS refused, .* ssl_cert='.*server-cert.pem' .Galera uses '.*galera_reload_enc_cert.pem'
+--let $assert_count = 3
+--source include/assert_grep.inc
+
+--echo # mysql_main still uses the old file
+--replace_result $MYSQLTEST_VARDIR MYSQLTEST_VARDIR $MYSQL_TEST_DIR MYSQL_TEST_DIR
+SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Current_tls_cert';
+
+# The admin channel is independent of Galera
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_admin;
+
+# Galera alone can be reloaded from its own files, with a warning
+--replace_result $MYSQLTEST_VARDIR MYSQLTEST_VARDIR $MYSQL_TEST_DIR MYSQL_TEST_DIR
+ALTER INSTANCE RELOAD TLS FOR CHANNEL wsrep_only;
+
+# mysql_main alone can be reloaded too, even if the files Galera was started
+# with are gone
+--remove_file $ssl_cert
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main_only;
+
+--echo # mysql_main uses the new file
+--replace_result $MYSQLTEST_VARDIR MYSQLTEST_VARDIR $MYSQL_TEST_DIR MYSQL_TEST_DIR
+SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Current_tls_cert';
+
+--let $assert_text = No new Galera SSL reload failures
+--let $assert_select = Setting parameter 'socket.ssl_reload' to '1' failed
+--let $assert_count = 2
+--source include/assert_grep.inc
+
+# Same path again: reloading both works
+--copy_file $MYSQL_TEST_DIR/std_data/server-cert.pem $ssl_cert
+SET GLOBAL ssl_cert = @orig_ssl_cert;
+ALTER INSTANCE RELOAD TLS;
+
+# 6. wsrep_provider=none: plain RELOAD TLS reloads mysql_main only, channel
+#    wsrep_only fails.
+
+--source include/shutdown_mysqld.inc
+--let $do_not_echo_parameters = 1
+--let $start_mysqld_params = --wsrep-provider=none --ssl-ca=$ssl_ca --ssl-cert=$ssl_cert --ssl-key=$ssl_key
+--source include/start_mysqld.inc
+--source include/wait_until_connected_again.inc
+--let $do_not_echo_parameters = 0
+
+SELECT @@global.wsrep_provider;
+
+ALTER INSTANCE RELOAD TLS;
+ALTER INSTANCE RELOAD TLS NO ROLLBACK ON ERROR;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main_only;
+
+--error ER_DA_SSL_LIBRARY_ERROR
+ALTER INSTANCE RELOAD TLS FOR CHANNEL wsrep_only;
+
+# 7. Cleanup: restart node #1 with its original configuration
+
+--source include/shutdown_mysqld.inc
+--let $do_not_echo_parameters = 1
+--let $start_mysqld_params = --wsrep-cluster-address=gcomm://127.0.0.1:$NODE_GALERAPORT_2
+--source include/start_mysqld.inc
+--source include/wait_until_connected_again.inc
+--let $do_not_echo_parameters = 0
+
+--let $wait_condition = SELECT VARIABLE_VALUE = 'Synced' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_state_comment'
+--source include/wait_condition.inc
+--let $wait_condition = SELECT VARIABLE_VALUE = 2 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_cluster_size'
+--source include/wait_condition.inc
+
+--remove_file $ssl_ca
+--remove_file $ssl_cert
+--remove_file $ssl_key
+
+# Node #1 was started by this test with its own parameters. Restart both
+# nodes before the next test, so that it does not inherit them.
+--source include/force_restart.inc

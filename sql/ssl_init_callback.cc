@@ -37,6 +37,10 @@ std::atomic_bool g_admin_ssl_configured(false);
 
 std::string mysql_main_channel("mysql_main");
 std::string mysql_admin_channel("mysql_admin");
+#ifdef WITH_WSREP
+std::string mysql_main_only_channel("mysql_main_only");
+std::string wsrep_only_channel("wsrep_only");
+#endif /* WITH_WSREP */
 
 /** SSL context options */
 

@@ -44,6 +44,12 @@ extern bool opt_admin_ssl_configured;
 
 extern std::string mysql_main_channel;
 extern std::string mysql_admin_channel;
+#ifdef WITH_WSREP
+/** mysql_main without the cascade to Galera, see Alter_instance_reload_tls */
+extern std::string mysql_main_only_channel;
+/** Galera (wsrep provider) connections */
+extern std::string wsrep_only_channel;
+#endif /* WITH_WSREP */
 extern bool opt_tls_certificates_enforced_validation;
 
 /** helper class to deal with optionally empty strings */

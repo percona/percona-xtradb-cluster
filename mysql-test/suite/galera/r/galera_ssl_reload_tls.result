@@ -1,0 +1,45 @@
+# restart
+CALL mtr.add_suppression("Setting parameter 'socket.ssl_reload' to '1' failed");
+CALL mtr.add_suppression("Set options returned");
+ALTER INSTANCE RELOAD TLS;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL wsrep_only;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main_only;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL WSREP_ONLY;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL MYSQL_MAIN_ONLY;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL wsrep_foo;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use
+SET GLOBAL wsrep_reject_queries = ALL;
+ALTER INSTANCE RELOAD TLS;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL wsrep_only;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main_only NO ROLLBACK ON ERROR;
+CREATE TABLE t_not_ready (f1 INTEGER PRIMARY KEY) ENGINE=InnoDB;
+ERROR 08S01: WSREP has not yet prepared node for application use
+SET GLOBAL wsrep_reject_queries = NONE;
+ALTER INSTANCE RELOAD TLS;
+ALTER INSTANCE RELOAD TLS NO ROLLBACK ON ERROR;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL mysql_main_only;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL wsrep_only;
+ERROR HY000: Failed to set up SSL because of the following SSL library error: Failed to reload TLS for channel wsrep_only, see error log
+ALTER INSTANCE RELOAD TLS FOR CHANNEL wsrep_only NO ROLLBACK ON ERROR;
+ERROR HY000: Failed to set up SSL because of the following SSL library error: Failed to reload TLS for channel wsrep_only, see error log
+include/assert_grep.inc [Galera SSL reload failures are logged]
+SELECT VARIABLE_VALUE = 'Synced' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_state_comment';
+VARIABLE_VALUE = 'Synced'
+1
+SELECT VARIABLE_VALUE = 2 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_cluster_size';
+VARIABLE_VALUE = 2
+1
+ALTER INSTANCE RELOAD TLS FOR CHANNEL wsrep_only;
+include/assert_grep.inc [No new Galera SSL reload failures]
+# restart
+CREATE TABLE t1 (f1 INTEGER PRIMARY KEY) ENGINE=InnoDB;
+INSERT INTO t1 VALUES (1);
+SELECT COUNT(*) = 1 FROM t1;
+COUNT(*) = 1
+1
+DROP TABLE t1;
+ALTER INSTANCE RELOAD TLS FOR CHANNEL wsrep_only;
+# restart
+# restart

@@ -1,0 +1,142 @@
+#
+# Plain ALTER INSTANCE RELOAD TLS with pxc_encrypt_cluster_traffic=ON
+# rotates the Galera certificate.
+#
+# With pxc_encrypt_cluster_traffic=ON Galera TLS is configured from
+# ssl_ca/ssl_cert/ssl_key, and plain RELOAD TLS reloads Galera TLS as well.
+# Node #1 replaces its CA, certificate and key in place with a certificate
+# issued by galera-reload-ca-cert.pem, which is unrelated to cacert.pem.
+# Node #2 is then restarted trusting only galera-reload-ca-cert.pem, so it
+# can rejoin only if node #1 presents the reloaded certificate.
+#
+
+--source include/galera_cluster.inc
+
+--let $ssl_ca = $MYSQLTEST_VARDIR/tmp/galera_rotate_ca.pem
+--let $ssl_cert = $MYSQLTEST_VARDIR/tmp/galera_rotate_cert.pem
+--let $ssl_key = $MYSQLTEST_VARDIR/tmp/galera_rotate_key.pem
+--let $error_log = $MYSQLTEST_VARDIR/log/mysqld.1.err
+
+--connection node_1
+
+# 1. Restart node #1 with its TLS files in a writable location
+
+--copy_file $MYSQL_TEST_DIR/std_data/cacert.pem $ssl_ca
+--copy_file $MYSQL_TEST_DIR/std_data/server-cert.pem $ssl_cert
+--copy_file $MYSQL_TEST_DIR/std_data/server-key.pem $ssl_key
+
+--source include/shutdown_mysqld.inc
+--let $do_not_echo_parameters = 1
+--let $start_mysqld_params = --wsrep-cluster-address=gcomm://127.0.0.1:$NODE_GALERAPORT_2 --ssl-ca=$ssl_ca --ssl-cert=$ssl_cert --ssl-key=$ssl_key
+--source include/start_mysqld.inc
+--source include/wait_until_connected_again.inc
+--let $do_not_echo_parameters = 0
+
+--let $wait_condition = SELECT VARIABLE_VALUE = 'Synced' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_state_comment'
+--source include/wait_condition.inc
+--let $wait_condition = SELECT VARIABLE_VALUE = 2 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_cluster_size'
+--source include/wait_condition.inc
+
+SELECT @@global.pxc_encrypt_cluster_traffic;
+
+# 2. Replace the CA, certificate and key in place. The new CA file trusts
+#    both cacert.pem and galera-reload-ca-cert.pem, so node #1 still accepts
+#    node #2, which keeps presenting server-cert.pem.
+
+--remove_file $ssl_ca
+--remove_file $ssl_cert
+--remove_file $ssl_key
+
+--perl
+use strict;
+my $std = "$ENV{MYSQL_TEST_DIR}/std_data";
+my $out_name = "$ENV{MYSQLTEST_VARDIR}/tmp/galera_rotate_ca.pem";
+open(my $out, '>', $out_name) or die "Cannot write $out_name: $!";
+for my $f ("cacert.pem", "galera-reload-ca-cert.pem") {
+  open(my $in, '<', "$std/$f") or die "Cannot read $std/$f: $!";
+  print $out $_ while <$in>;
+  close($in);
+}
+close($out);
+EOF
+
+--copy_file $MYSQL_TEST_DIR/std_data/galera-reload-server-cert.pem $ssl_cert
+--copy_file $MYSQL_TEST_DIR/std_data/galera-reload-server-key.pem $ssl_key
+
+# The paths did not change, so no warning is expected
+ALTER INSTANCE RELOAD TLS;
+
+--let $assert_file = $error_log
+--let $assert_only_after = CURRENT_TEST: galera.galera_ssl_reload_tls_encrypt_rotate
+--let $assert_select = Setting parameter 'socket.ssl_reload' to '1' failed
+--let $assert_text = Galera TLS reload did not fail
+--let $assert_count = 0
+--source include/assert_grep.inc
+
+# 3. Restart node #2 trusting only galera-reload-ca-cert.pem. It rejects
+#    server-cert.pem, so it can rejoin only if node #1 presents the
+#    reloaded certificate.
+
+--connection node_2
+--let $do_not_echo_parameters = 1
+--let $restart_parameters = restart: --ssl-ca=$MYSQL_TEST_DIR/std_data/galera-reload-ca-cert.pem
+--source include/restart_mysqld.inc
+--let $do_not_echo_parameters = 0
+
+--let $wait_condition = SELECT VARIABLE_VALUE = 'Synced' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_state_comment'
+--source include/wait_condition.inc
+--let $wait_condition = SELECT VARIABLE_VALUE = 2 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_cluster_size'
+--source include/wait_condition.inc
+
+# Node #2 does not trust the CA of its own server-cert.pem now
+CALL mtr.add_suppression("Failed to validate certificate .*server-cert[.]pem because unable to get local issuer certificate");
+CALL mtr.add_suppression("Server certificate .*server-cert[.]pem verification has failed");
+
+CREATE TABLE t1 (f1 INTEGER PRIMARY KEY) ENGINE=InnoDB;
+INSERT INTO t1 VALUES (1);
+
+--connection node_1
+SELECT COUNT(*) = 1 FROM t1;
+DROP TABLE t1;
+
+# 4. Cleanup. Rotate node #1 back to server-cert.pem, so that node #2 can
+#    rejoin with its original configuration, then restart node #2 and
+#    node #1 with their original configuration.
+
+--remove_file $ssl_ca
+--remove_file $ssl_cert
+--remove_file $ssl_key
+--copy_file $MYSQL_TEST_DIR/std_data/cacert.pem $ssl_ca
+--copy_file $MYSQL_TEST_DIR/std_data/server-cert.pem $ssl_cert
+--copy_file $MYSQL_TEST_DIR/std_data/server-key.pem $ssl_key
+ALTER INSTANCE RELOAD TLS;
+
+--connection node_2
+--let $restart_parameters = restart
+--source include/restart_mysqld.inc
+
+--let $wait_condition = SELECT VARIABLE_VALUE = 'Synced' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_state_comment'
+--source include/wait_condition.inc
+--let $wait_condition = SELECT VARIABLE_VALUE = 2 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_cluster_size'
+--source include/wait_condition.inc
+
+--connection node_1
+--source include/shutdown_mysqld.inc
+--let $do_not_echo_parameters = 1
+--let $start_mysqld_params = --wsrep-cluster-address=gcomm://127.0.0.1:$NODE_GALERAPORT_2
+--source include/start_mysqld.inc
+--source include/wait_until_connected_again.inc
+--let $do_not_echo_parameters = 0
+
+--let $wait_condition = SELECT VARIABLE_VALUE = 'Synced' FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_state_comment'
+--source include/wait_condition.inc
+--let $wait_condition = SELECT VARIABLE_VALUE = 2 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_cluster_size'
+--source include/wait_condition.inc
+
+--remove_file $ssl_ca
+--remove_file $ssl_cert
+--remove_file $ssl_key
+
+# Node #1 was started by this test with its own parameters. Restart both
+# nodes before the next test, so that it does not inherit them.
+--source include/force_restart.inc
