@@ -274,7 +274,9 @@ static inline int wsrep_before_prepare(THD *thd, bool all) {
       THD_STAGE_INFO(thd, stage_wsrep_write_set_replicated);
     }
   }
-  thd_leave_async_monitor(thd);
+  // On failure the replica worker keeps its place in the monitor, so it is
+  // able to enter again when it retries the transaction.
+  thd_leave_async_monitor(thd, ret == 0);
   DBUG_RETURN(ret);
 }
 
@@ -335,7 +337,7 @@ static inline int wsrep_before_commit(THD *thd, bool all) {
   }
 
   if (async_monitor_entered) {
-    thd_leave_async_monitor(thd);
+    thd_leave_async_monitor(thd, ret == 0);
   }
 
   DBUG_RETURN(ret);
@@ -582,7 +584,7 @@ static inline void wsrep_commit_empty(THD *thd, bool all) {
     */
     if (thd->owned_gtid.sidno == 0) {
       thd_enter_async_monitor(thd);
-      thd_leave_async_monitor(thd);
+      thd_leave_async_monitor(thd, true);
     }
     /* The committing transaction was empty but it held some locks and
        got BF aborted. As there were no certified changes in the

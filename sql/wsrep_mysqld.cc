@@ -3009,7 +3009,7 @@ void thd_enter_async_monitor(THD *thd) {
   }
 }
 
-void thd_leave_async_monitor(THD *thd) {
+void thd_leave_async_monitor(THD *thd, bool ordered) {
   if (thd->wsrep_applier) return;
 
   if (thd->system_thread == SYSTEM_THREAD_SLAVE_WORKER) {
@@ -3020,9 +3020,18 @@ void thd_leave_async_monitor(THD *thd) {
     if (sw) {
       Wsrep_async_monitor *wsrep_async_monitor{sw->get_wsrep_async_monitor()};
       if (wsrep_async_monitor) {
+        if (!ordered) {
+          // The write set did not get its place in Galera ordering. Keep the
+          // place in the monitor: if the worker retries the transaction, it
+          // enters the monitor again with the same seqno. If it does not,
+          // the place is given up when the group ends.
+          sw->wsrep_async_monitor_place_kept = true;
+          return;
+        }
         auto seqno = sw->sequence_number();
         assert(seqno > 0);
         wsrep_async_monitor->leave(seqno);
+        sw->wsrep_async_monitor_place_kept = false;
       }
     }
   }
@@ -3218,7 +3227,7 @@ int wsrep_to_isolation_begin(THD *thd, const char *db_, const char *table_,
     }
   }
 
-  thd_leave_async_monitor(thd);
+  thd_leave_async_monitor(thd, ret == 0);
 
   DEBUG_SYNC(thd, "wsrep_to_isolation_begin_after_replication");
 

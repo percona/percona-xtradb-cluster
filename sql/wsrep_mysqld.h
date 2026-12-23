@@ -442,7 +442,19 @@ extern PSI_file_key key_file_wsrep_gra_log;
 #endif /* HAVE_PSI_INTERFACE */
 
 void thd_enter_async_monitor(THD *thd);
-void thd_leave_async_monitor(THD *thd);
+/*
+  To be called after an attempt to order the transaction of a replica worker
+  in Galera.
+
+  @param ordered  true if the write set got its place in Galera ordering.
+                  Then the worker gives up its place in the async monitor, so
+                  the transactions which follow may be ordered. Otherwise the
+                  worker keeps its place, so it is able to enter the monitor
+                  again when it retries the transaction. If the transaction
+                  is not retried, the place is given up when the worker
+                  finishes the group.
+*/
+void thd_leave_async_monitor(THD *thd, bool ordered);
 
 class Alter_info;
 int wsrep_to_isolation_begin(THD *thd, const char *db_, const char *table_,

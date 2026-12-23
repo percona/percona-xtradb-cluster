@@ -1,0 +1,13 @@
+!include ../galera_2nodes_as_slave.cnf
+
+[mysqld]
+gtid-mode=ON
+log-bin=mysqld-bin
+log-slave-updates
+enforce-gtid-consistency
+binlog-format=ROW
+
+# Small packets, so every write set replicated by the async replica is sent
+# to the cluster in several fragments.
+[mysqld.2]
+wsrep_provider_options='base_port=@mysqld.2.#galera_port;pc.ignore_sb=true;gcs.max_packet_size=64;@ENV.WSREP_PROVIDER_TIMEOUTS'
