@@ -364,7 +364,21 @@ void lock_wait_suspend_thread(que_thr_t *thr) {
 
   DEBUG_SYNC_C("lock_wait_will_wait");
 
-  os_event_wait(slot->event);
+#ifdef WITH_WSREP
+  if (trx->mysql_thd != nullptr && wsrep_on(trx->mysql_thd) &&
+      wsrep_thd_is_BF(trx->mysql_thd, false)) {
+    /* A high priority (applier) transaction looks for victims only once,
+    before it is suspended, and only among granted locks. While it waits, a
+    lock on the same record can be granted to another transaction (see
+    lock_rec_grant_by_heap_no()), which then blocks us without ever having
+    been considered for abort. Look for victims again periodically. */
+    while (os_event_wait_time(slot->event, std::chrono::milliseconds{250}) ==
+           OS_SYNC_TIME_EXCEEDED) {
+      trx_kill_blocking(trx);
+    }
+  } else
+#endif /* WITH_WSREP */
+    os_event_wait(slot->event);
 
   DEBUG_SYNC_C("lock_wait_has_finished_waiting");
 

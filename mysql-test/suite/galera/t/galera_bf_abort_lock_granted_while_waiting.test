@@ -1,0 +1,152 @@
+#
+# A high priority (applier) transaction that is already waiting for a record
+# lock must brute-force abort a local transaction which is granted a
+# conflicting lock on the same record while the applier waits.
+#
+# The applier looks for victims only once, right before it suspends itself
+# (trx_kill_blocking() called from row_mysql_handle_errors()), and only among
+# GRANTED locks. A local transaction that is itself WAITING on the same record
+# is not a victim at that moment. When the first holder commits it releases its
+# locks one by one, and lock_rec_grant_by_heap_no() can grant the lock of the
+# local waiter while the applier is still blocked by another lock of the
+# committing transaction. From then on the applier waits for a transaction it
+# has never tried to abort, and that transaction queues behind the applier in
+# the commit order as soon as it commits. The node stops applying write sets.
+#
+# Secondary index t1.k_idx before the test: (10,1) (20,9) (30,4)
+#
+# Scenario on node_1 (seqno order: A < applier):
+#   A   DELETE k = 20 (next-key X lock on (20,9)), INSERT (5,20). The new index
+#       record N = (20,5) goes in front of (20,9) and inherits a gap X lock.
+#       A is certified and stopped just before the commit monitor, so it is
+#       ordered before the applier and cannot be aborted.
+#   AP  applier of INSERT (3,15) from node_2. It needs an insert intention lock
+#       in front of N, is blocked by the gap lock of A, cannot abort A and
+#       goes to sleep.
+#   B   DELETE k = 20. It waits for a next-key X lock on N, which A has
+#       inserted (the implicit lock of A becomes an explicit X,REC_NOT_GAP).
+#   A is released and commits. It releases X,REC_NOT_GAP on N first: B does not
+#   conflict with the remaining gap lock of A and is granted its next-key lock,
+#   the applier is still blocked. Then A releases the gap lock: the applier is
+#   now blocked by B.
+#   Expected: the applier aborts B and applies the INSERT.
+#
+
+--source include/have_debug_sync.inc
+--source suite/galera/include/galera_have_debug_sync.inc
+--source include/galera_cluster.inc
+--source include/count_sessions.inc
+
+CREATE TABLE t1 (id INT PRIMARY KEY, k INT, KEY k_idx (k)) ENGINE=InnoDB;
+INSERT INTO t1 VALUES (1, 10), (9, 20), (4, 30);
+
+--connect node_1a, 127.0.0.1, root, , test, $NODE_MYPORT_1
+--connect node_1b, 127.0.0.1, root, , test, $NODE_MYPORT_1
+--connect node_1m, 127.0.0.1, root, , test, $NODE_MYPORT_1
+--connection node_1m
+SET SESSION wsrep_sync_wait = 0;
+--connect node_2a, 127.0.0.1, root, , test, $NODE_MYPORT_2
+--connection node_2a
+SET SESSION wsrep_sync_wait = 0;
+--connection node_2
+SET SESSION wsrep_sync_wait = 0;
+
+--echo # A: replace the row with k = 20, stop after certification
+--connection node_1a
+START TRANSACTION;
+DELETE FROM t1 WHERE k = 20;
+INSERT INTO t1 VALUES (5, 20);
+
+--connection node_1m
+--let $galera_sync_point = commit_monitor_master_enter_sync
+--source include/galera_set_sync_point.inc
+
+# Hold the write set of A on node_2 before it is applied there. The INSERT from
+# node_2 must not have seen A, otherwise (cert.optimistic_pa = no) it depends
+# on A and node_1 would not apply it before A has committed.
+--connection node_2a
+--let $galera_sync_point = apply_monitor_slave_enter_sync
+--source include/galera_set_sync_point.inc
+
+--connection node_1a
+--send COMMIT
+
+--connection node_1m
+--let $galera_sync_point = commit_monitor_master_enter_sync
+--source include/galera_wait_sync_point.inc
+--source include/galera_clear_sync_point.inc
+
+--connection node_2a
+--let $galera_sync_point = apply_monitor_slave_enter_sync
+--source include/galera_wait_sync_point.inc
+--source include/galera_clear_sync_point.inc
+
+--echo # AP: node_2 inserts in front of the new record; the applier on node_1 waits for A
+--connection node_2
+--send INSERT INTO t1 VALUES (3, 15)
+
+--connection node_1m
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.data_locks WHERE OBJECT_NAME = 't1' AND LOCK_MODE = 'X,GAP,INSERT_INTENTION' AND LOCK_STATUS = 'WAITING'
+--source include/wait_condition.inc
+
+--connection node_2a
+--let $galera_sync_point = apply_monitor_slave_enter_sync
+--source include/galera_signal_sync_point.inc
+
+--connection node_2
+--reap
+
+--echo # B: waits for a next-key lock on the record inserted by A
+--connection node_1b
+# The applier is stuck, so a causal read wait would never end.
+SET SESSION wsrep_sync_wait = 0;
+START TRANSACTION;
+--send DELETE FROM t1 WHERE k = 20
+
+--connection node_1m
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.data_locks WHERE OBJECT_NAME = 't1' AND LOCK_MODE = 'X' AND LOCK_STATUS = 'WAITING'
+--source include/wait_condition.inc
+
+--echo # Release A
+--let $galera_sync_point = commit_monitor_master_enter_sync
+--source include/galera_signal_sync_point.inc
+
+--connection node_1a
+--reap
+
+--echo # The applier must abort B and apply the INSERT
+--connection node_1m
+--let $wait_timeout = 20
+--let $wait_condition = SELECT COUNT(*) = 1 FROM t1 WHERE id = 3
+--source include/wait_condition.inc
+if (!$success)
+{
+  SELECT IF(THREAD_ID IN (SELECT THREAD_ID FROM performance_schema.threads WHERE PROCESSLIST_USER = 'root'), 'local', 'applier') AS owner, INDEX_NAME, LOCK_MODE, LOCK_STATUS, LOCK_DATA FROM performance_schema.data_locks WHERE OBJECT_NAME = 't1' AND LOCK_TYPE = 'RECORD' ORDER BY owner, INDEX_NAME, LOCK_DATA, LOCK_MODE;
+  --die The applier is still waiting for a lock held by a local transaction
+}
+
+--echo # B was aborted, either in the DELETE or after it
+--connection node_1b
+--error 0,ER_LOCK_DEADLOCK
+--reap
+--error 0,ER_LOCK_DEADLOCK
+COMMIT;
+
+--connection node_1
+--let $wait_condition = SELECT COUNT(*) = 4 FROM t1
+--source include/wait_condition.inc
+SELECT id, k FROM t1 ORDER BY id;
+
+--connection node_2
+--let $wait_condition = SELECT COUNT(*) = 4 FROM t1
+--source include/wait_condition.inc
+SELECT id, k FROM t1 ORDER BY id;
+
+--connection node_1
+DROP TABLE t1;
+
+--disconnect node_1a
+--disconnect node_1b
+--disconnect node_1m
+--disconnect node_2a
+--source include/wait_until_count_sessions.inc
