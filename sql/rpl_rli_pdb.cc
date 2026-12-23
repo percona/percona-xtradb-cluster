@@ -78,6 +78,7 @@
 #include "thr_mutex.h"
 
 #ifdef WITH_WSREP
+#include "sql/wsrep_async_monitor.h"
 #include "wsrep_trans_observer.h"
 #endif /* WITH_WSREP */
 
@@ -1151,6 +1152,21 @@ Slave_worker *get_least_occupied_worker(Relay_log_info *rli,
 void Slave_worker::slave_worker_ends_group(Log_event *ev, int error) {
   DBUG_TRACE;
   Slave_job_group *ptr_g = nullptr;
+
+#ifdef WITH_WSREP
+  /*
+    The group is over, with or without an error, but its last attempt to be
+    ordered in Galera failed and its place in the async monitor was kept for
+    a retry. There is no retry anymore, so give the place up. Otherwise the
+    groups which follow would wait for it forever.
+  */
+  if (wsrep_async_monitor_place_kept) {
+    wsrep_async_monitor_place_kept = false;
+    if (Wsrep_async_monitor *monitor = get_wsrep_async_monitor()) {
+      monitor->skip(sequence_number());
+    }
+  }
+#endif /* WITH_WSREP */
 
   if (!error) {
     ptr_g = c_rli->gaq->get_job_group(gaq_index);

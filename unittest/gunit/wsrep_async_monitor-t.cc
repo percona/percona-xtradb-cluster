@@ -231,4 +231,43 @@ TEST_F(WsrepAsyncMonitorTest, Concurrents) {
 
   EXPECT_EQ(processed_seqnos, std::vector<seqno_t>({1, 2, 3, 4}));
 }
+
+// Test that a transaction which entered the monitor, but failed to get ordered
+// keeps its place and is able to enter again when it is retried
+TEST_F(WsrepAsyncMonitorTest, EnterAgainAfterFailedAttempt) {
+  monitor.schedule(1);
+  monitor.schedule(2);
+
+  // The first attempt fails. leave() is not called.
+  monitor.enter(1);
+
+  // The retry. The seqno is still at the front, so it does not wait.
+  monitor.enter(1);
+  monitor.leave(1);
+
+  // The transaction which follows goes on
+  monitor.enter(2);
+  monitor.leave(2);
+
+  ASSERT_TRUE(monitor.is_empty());
+}
+
+// Test that a transaction which entered the monitor and is given up without
+// being ordered makes room for the one which follows when it is skipped
+TEST_F(WsrepAsyncMonitorTest, SkipAfterFailedAttempt) {
+  monitor.schedule(1);
+  monitor.schedule(2);
+
+  // The attempt fails. leave() is not called.
+  monitor.enter(1);
+
+  // The transaction is given up
+  monitor.skip(1);
+
+  // The transaction which follows goes on
+  monitor.enter(2);
+  monitor.leave(2);
+
+  ASSERT_TRUE(monitor.is_empty());
+}
 #endif /* WITH_WSREP */

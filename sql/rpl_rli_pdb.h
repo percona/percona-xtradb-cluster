@@ -884,6 +884,17 @@ class Slave_worker : public Relay_log_info {
     return ptr_g->sequence_number;
   }
 
+#ifdef WITH_WSREP
+  /**
+    True if an attempt to order the transaction of the current group in
+    Galera failed, and the group still has its place in the wsrep async
+    monitor. The place is kept, so the worker is able to enter the monitor
+    again when it retries the transaction. It is given up when the
+    transaction is ordered, or when the group ends.
+  */
+  bool wsrep_async_monitor_place_kept = false;
+#endif /* WITH_WSREP */
+
   /**
      Return true if replica-preserve-commit-order is enabled and an
      earlier transaction is waiting for a row-level lock held by this
