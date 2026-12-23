@@ -1,0 +1,37 @@
+#
+# The SST donor reports the end of a donation with sst_sent() from a separate
+# thread. If the connection of the donor to the cluster ended in the
+# meantime, the report reached a closed provider and Galera logged
+#   [ERROR] ... sst sent called when not SST donor, state CLOSED
+# or, on shutdown, the provider was unloaded under the call.
+#
+# Each scenario holds the donor thread at one point, ends the connection of
+# the donor in one way, and releases the donor thread.
+#
+
+--source include/big_test.inc
+--source include/have_debug_sync.inc
+--source suite/galera/include/galera_have_debug_sync.inc
+--source include/galera_cluster.inc
+
+# Stopping replication waits for a sst_sent() call inside the provider
+--let $sst_sent_hold = inside
+--let $sst_sent_action = disconnect
+--source suite/galera/include/pxc_donor_sst_sent.inc
+
+# The shutdown waits for the call before it closes and unloads the provider
+--let $sst_sent_hold = inside
+--let $sst_sent_action = shutdown
+--source suite/galera/include/pxc_donor_sst_sent.inc
+
+# sst_sent() called after replication was stopped is not passed to the
+# closed provider
+--let $sst_sent_hold = before
+--let $sst_sent_action = disconnect
+--source suite/galera/include/pxc_donor_sst_sent.inc
+
+# sst_sent() called after replication was stopped and started again is not
+# passed to the new connection
+--let $sst_sent_hold = before
+--let $sst_sent_action = reconnect
+--source suite/galera/include/pxc_donor_sst_sent.inc
