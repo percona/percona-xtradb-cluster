@@ -8871,7 +8871,33 @@ static int init_server_components() {
   of THD structure. */
   if (wsrep_init_server()) unireg_abort(MYSQLD_ABORT_EXIT);
 
-  if (!wsrep_recovery) {
+  if (is_help_or_validate_option() && !opt_initialize) {
+    /* --help and --validate-config are read-only requests. Initializing
+    the provider creates a complete replicator instance on the data
+    directory: it opens the state file and GCache and connects to the
+    cluster. That must not happen, in particular when a server is already
+    running on that data directory. From now on behave like a server without
+    a provider. wsrep_provider itself is left untouched, so that it is
+    reported as configured.
+    With --initialize the provider is replaced by the dummy one below, which
+    is harmless, so that case keeps going through the regular path. */
+    if (opt_validate_config && wsrep_provider_set) {
+      /* The provider is not initialized, so nothing reports an unusable
+      provider library or unusable SSL files for the cluster traffic.
+      Validate both explicitly. */
+      if (wsrep_provider_validate(wsrep_provider))
+        unireg_abort(MYSQLD_ABORT_EXIT);
+
+      if (pxc_encrypt_cluster_traffic) {
+        const bool bootstrap =
+            (wsrep_new_cluster ||
+             (strcmp(wsrep_cluster_address, "gcomm://") == 0));
+        if (server_main_callback.wsrep_validate_ssl_artifacts(bootstrap))
+          unireg_abort(MYSQLD_ABORT_EXIT);
+      }
+    }
+    wsrep_provider_set = false;
+  } else if (!wsrep_recovery) {
     if (pxc_encrypt_cluster_traffic && !opt_initialize &&
         !is_help_or_validate_option()) {
       bool bootstrap = (wsrep_new_cluster ||

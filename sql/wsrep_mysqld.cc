@@ -1163,6 +1163,41 @@ static void setup_galera_encryption_params(char *provider_options,
   provider_options[buf_size - 1] = 0;
 }
 
+static void wsrep_provider_validate_log_cb(wsrep_log_level_t level,
+                                           const char *msg) {
+  switch (level) {
+    case WSREP_LOG_FATAL:
+    case WSREP_LOG_ERROR:
+      WSREP_ERROR("%s", msg);
+      break;
+    case WSREP_LOG_WARN:
+      WSREP_WARN("%s", msg);
+      break;
+    case WSREP_LOG_INFO:
+      WSREP_INFO("%s", msg);
+      break;
+    default:
+      WSREP_DEBUG("%s", msg);
+      break;
+  }
+}
+
+bool wsrep_provider_validate(const char *provider_str) {
+  /* Loading only maps the library and fetches its function table. The state
+  file, GCache and the cluster connection are opened by the provider's init
+  call, which is not made here.
+  Note that a relative path containing a directory part is resolved against
+  the current working directory, which is the data directory only for a
+  running server. */
+  wsrep_t *provider = nullptr;
+  if (wsrep_load(provider_str, &provider, wsrep_provider_validate_log_cb)) {
+    WSREP_ERROR("wsrep_provider '%s' cannot be loaded", provider_str);
+    return true;
+  }
+  wsrep_unload(provider);
+  return false;
+}
+
 int wsrep_init() {
   assert(wsrep_provider);
 

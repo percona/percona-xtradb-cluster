@@ -107,6 +107,19 @@ class Ssl_init_callback_server_main final : public Ssl_init_callback {
 
 #ifdef WITH_WSREP
   bool wsrep_ssl_artifacts_check(bool bootstrapping_node);
+  /**
+    Check, without side effects, that the SSL files the cluster traffic
+    encryption would use at startup are present and usable. Meant for
+    configuration validation, where neither the wsrep provider is loaded
+    nor certificates are generated.
+
+    @param bootstrapping_node  true if the node would bootstrap the cluster
+
+    @retval false  SSL files are usable, or would be generated at startup
+    @retval true   startup would fail because of the SSL files; the reason
+                   has been logged
+  */
+  bool wsrep_validate_ssl_artifacts(bool bootstrapping_node);
   void populate_wsrep_ssl_options(char *buff, unsigned int sz);
   bool is_wsrep_context_initialized() {
     return wsrep_context_initialized;
