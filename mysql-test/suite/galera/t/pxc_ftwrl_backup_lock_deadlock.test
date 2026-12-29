@@ -97,6 +97,7 @@ FLUSH TABLES WITH READ LOCK;
 CREATE TABLE t3 (id INT PRIMARY KEY, a INT);
 UNLOCK TABLES;
 UNLOCK INSTANCE;
+--source include/galera_wait_until_synced.inc
 
 --echo #
 --echo # 3. Execute FTWRL and DDL fails.
@@ -106,6 +107,7 @@ FLUSH TABLES WITH READ LOCK;
 --error ER_CANT_UPDATE_WITH_READLOCK
 CREATE TABLE t5 (id INT PRIMARY KEY, a INT);
 UNLOCK TABLES;
+--source include/galera_wait_until_synced.inc
 
 --echo #
 --echo # 3b. Table backup lock (LOCK TABLES ... FOR BACKUP) then FTWRL fails.
@@ -115,6 +117,7 @@ LOCK TABLES FOR BACKUP;
 --error ER_CANT_EXECUTE_WITH_BACKUP_LOCK
 FLUSH TABLES WITH READ LOCK;
 UNLOCK TABLES;
+--source include/galera_wait_until_synced.inc
 
 --echo #
 --echo # 4.A. Hold backup lock on node-2.
@@ -157,6 +160,7 @@ FLUSH TABLES WITH READ LOCK;
 # are not impacted, below UNLOCK TABLES has been added.
 UNLOCK TABLES;
 UNLOCK INSTANCE;
+--source include/galera_wait_until_synced.inc
 
 --echo #
 --echo # 5.A. Add debug point in node2 to block DDL to ensure consistent test behavior.
@@ -198,6 +202,7 @@ SET DEBUG_SYNC = "now SIGNAL signal.ordered_commit_continue";
 --connection node_2
 --reap
 UNLOCK TABLES;
+--source include/galera_wait_until_synced.inc
 
 --let $wait_condition= SELECT COUNT(*)=1 FROM information_schema.tables WHERE TABLE_SCHEMA="db1" AND TABLE_NAME="t_synch2"
 --source include/wait_condition.inc
@@ -227,6 +232,7 @@ CREATE TABLE t_synch3 (id INT PRIMARY KEY, a INT);
 # e.g. table is created or not etc.
 # However SHOW PROCESSLIST and similar statements are allowed.
 UNLOCK TABLES;
+--source include/galera_wait_until_synced.inc
 
 --connection node_2
 --let $wait_condition= SELECT COUNT(*)=1 FROM information_schema.tables WHERE TABLE_SCHEMA="db1" AND TABLE_NAME="t_synch3"
@@ -271,6 +277,7 @@ LOCK INSTANCE FOR BACKUP;
 FLUSH TABLES WITH READ LOCK;
 UNLOCK TABLES;
 UNLOCK INSTANCE;
+--source include/galera_wait_until_synced.inc
 
 --connection node_2a
 --reap
@@ -303,6 +310,7 @@ FLUSH TABLES WITH READ LOCK;
 --connection node_2
 UNLOCK TABLES;
 UNLOCK INSTANCE;
+--source include/galera_wait_until_synced.inc
 
 --connection node_2a
 --reap
@@ -339,6 +347,7 @@ LOCK INSTANCE FOR BACKUP;
 FLUSH TABLES WITH READ LOCK;
 UNLOCK TABLES;
 UNLOCK INSTANCE;
+--source include/galera_wait_until_synced.inc
 
 --connection node_1
 --reap
@@ -368,6 +377,7 @@ FLUSH TABLES WITH READ LOCK;
 --connection node_2
 UNLOCK TABLES;
 UNLOCK INSTANCE;
+--source include/galera_wait_until_synced.inc
 
 --connection node_1
 --reap
@@ -397,6 +407,7 @@ LOCK INSTANCE FOR BACKUP;
 FLUSH TABLES WITH READ LOCK;
 UNLOCK TABLES;
 UNLOCK INSTANCE;
+--source include/galera_wait_until_synced.inc
 
 # Replication traffic between 1st and 2nd FTWRL (review comment)
 --connection node_1
@@ -412,6 +423,7 @@ LOCK INSTANCE FOR BACKUP;
 FLUSH TABLES WITH READ LOCK;
 UNLOCK TABLES;
 UNLOCK INSTANCE;
+--source include/galera_wait_until_synced.inc
 
 --connection node_2
 SET GLOBAL wsrep_desync_pause_retry_timeout = 0;
@@ -430,6 +442,7 @@ LOCK INSTANCE FOR BACKUP;
 FLUSH TABLES WITH READ LOCK;
 UNLOCK TABLES;
 UNLOCK INSTANCE;
+--source include/galera_wait_until_synced.inc
 
 # Replication + 2nd FTWRL with timeout=0 - should succeed (queue drains)
 --connection node_1
@@ -443,6 +456,7 @@ LOCK INSTANCE FOR BACKUP;
 FLUSH TABLES WITH READ LOCK;
 UNLOCK TABLES;
 UNLOCK INSTANCE;
+--source include/galera_wait_until_synced.inc
 
 --echo #
 --echo # 11c. 3rd and 4th FTWRL - multiple desync/resync cycles.
@@ -457,6 +471,7 @@ LOCK INSTANCE FOR BACKUP;
 FLUSH TABLES WITH READ LOCK;
 UNLOCK TABLES;
 UNLOCK INSTANCE;
+--source include/galera_wait_until_synced.inc
 
 --connection node_1
 INSERT INTO db1.t1 VALUES (97, 97);
@@ -470,6 +485,7 @@ LOCK INSTANCE FOR BACKUP;
 FLUSH TABLES WITH READ LOCK;
 UNLOCK TABLES;
 UNLOCK INSTANCE;
+--source include/galera_wait_until_synced.inc
 
 --connection node_2
 SET GLOBAL wsrep_desync_pause_retry_timeout = 0;

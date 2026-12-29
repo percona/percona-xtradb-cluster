@@ -101,6 +101,11 @@ LOCK INSTANCE FOR BACKUP;
 UNLOCK TABLES;
 UNLOCK INSTANCE;
 
+--echo # Releasing the read lock resumes the provider and resyncs the node.
+--connection node_2
+--source include/galera_wait_until_synced.inc
+SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_state_comment';
+
 --echo #
 --echo # 5. Assert row exists.
 --echo #
