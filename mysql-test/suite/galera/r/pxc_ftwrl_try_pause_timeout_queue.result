@@ -28,6 +28,10 @@ SET GLOBAL wsrep_provider_options = 'dbug=';
 SET GLOBAL wsrep_provider_options = 'signal=apply_monitor_slave_enter_sync';
 UNLOCK TABLES;
 UNLOCK INSTANCE;
+# Releasing the read lock resumes the provider and resyncs the node.
+SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_state_comment';
+VARIABLE_VALUE
+Synced
 #
 # 5. Assert row exists.
 #
