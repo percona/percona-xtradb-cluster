@@ -1,0 +1,41 @@
+
+# 1. Run --verbose --help with the configuration of running node_2.
+
+"The provider is not initialized"
+Pattern not found.
+Pattern not found.
+"The help text is printed"
+Pattern found.
+
+# 2. Run --validate-config with the configuration of running node_2.
+
+"The provider is not initialized"
+Pattern not found.
+Pattern not found.
+"The provider library is checked by loading it"
+Pattern found.
+"No errors are reported"
+Pattern not found.
+
+# 3. Run --validate-config with a provider library that does not exist.
+
+"The missing provider library is reported"
+Pattern found.
+
+# 4. Run --validate-config with a file that is not a provider library.
+
+"The unusable provider library is reported"
+Pattern found.
+
+# 5. Check that node_2 is still a healthy member of the cluster.
+
+CREATE TABLE t1 (f1 INT PRIMARY KEY);
+INSERT INTO t1 VALUES (1);
+SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_state_comment';
+VARIABLE_VALUE
+Synced
+SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_cluster_size';
+VARIABLE_VALUE
+2
+INSERT INTO t1 VALUES (2);
+DROP TABLE t1;

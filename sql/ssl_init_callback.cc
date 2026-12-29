@@ -550,6 +550,79 @@ bool Ssl_init_callback_server_main::wsrep_ssl_artifacts_check(bool bootstrapping
   return false;
 }
 
+bool Ssl_init_callback_server_main::wsrep_validate_ssl_artifacts(
+    bool bootstrapping_node) {
+  /* Configuration validation does not change the working directory to the
+  data directory, so relative file names are resolved explicitly. */
+  auto in_datadir = [](const char *name) {
+    char path[FN_REFLEN];
+    fn_format(path, name, mysql_real_data_home, "",
+              MY_RELATIVE_PATH | MY_UNPACK_FILENAME);
+    return std::string(path);
+  };
+  auto is_set = [](const char *opt) { return opt != nullptr && opt[0] != 0; };
+
+  std::string ca;
+  std::string cert;
+  std::string key;
+
+  const bool ssl_options_given =
+      is_set(opt_ssl_ca) || is_set(opt_ssl_cert) || is_set(opt_ssl_key) ||
+      is_set(opt_ssl_capath) || is_set(opt_ssl_crl) || is_set(opt_ssl_crlpath);
+
+  if (ssl_options_given) {
+    if (is_set(opt_ssl_ca)) ca = in_datadir(opt_ssl_ca);
+    if (is_set(opt_ssl_cert)) cert = in_datadir(opt_ssl_cert);
+    if (is_set(opt_ssl_key)) key = in_datadir(opt_ssl_key);
+  } else {
+    /* The same defaults in the data directory that startup looks for. */
+    const std::string default_ca = in_datadir(DEFAULT_SSL_CA_CERT);
+    const std::string default_cert = in_datadir(DEFAULT_SSL_SERVER_CERT);
+    const std::string default_key = in_datadir(DEFAULT_SSL_SERVER_KEY);
+    MY_STAT file_stat;
+    const int found =
+        (my_stat(default_ca.c_str(), &file_stat, MYF(0)) ? 1 : 0) +
+        (my_stat(default_cert.c_str(), &file_stat, MYF(0)) ? 1 : 0) +
+        (my_stat(default_key.c_str(), &file_stat, MYF(0)) ? 1 : 0);
+
+    if (found == 3) {
+      ca = default_ca;
+      cert = default_cert;
+      key = default_key;
+    } else if (bootstrapping_node) {
+      /* A bootstrapping node generates the certificates at startup, but
+      only if none of them exists yet. */
+      if (found == 0 && opt_auto_generate_certs) return false;
+    } else {
+      WSREP_ERROR("New joining cluster node didn't find %sneeded SSL artifacts",
+                  (found > 0) ? "all " : "");
+      return true;
+    }
+  }
+
+  if (ca.empty() || cert.empty() || key.empty()) {
+    WSREP_ERROR(
+        "ssl-ca, ssl-cert, and ssl-key must all be defined"
+        " to use encrypted mode traffic. Unable to configure SSL.");
+    return true;
+  }
+
+  enum enum_ssl_init_error error = SSL_INITERR_NOERROR;
+  struct st_VioSSLFd *ssl_fd =
+      new_VioSSLAcceptorFd(key.c_str(), cert.c_str(), ca.c_str(), nullptr,
+                           nullptr, nullptr, &error, nullptr, nullptr, 0);
+  if (ssl_fd == nullptr) {
+    WSREP_ERROR(
+        "Cluster SSL files are not usable (ssl-ca: '%s', ssl-cert: '%s',"
+        " ssl-key: '%s'): %s",
+        ca.c_str(), cert.c_str(), key.c_str(), sslGetErrString(error));
+    return true;
+  }
+  free_vio_ssl_acceptor_fd(ssl_fd);
+
+  return false;
+}
+
 void Ssl_init_callback_server_main::populate_wsrep_ssl_options(char *buff,
                                                     unsigned int sz) {
   memset(buff, 0, sz);

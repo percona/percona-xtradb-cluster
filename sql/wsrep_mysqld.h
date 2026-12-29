@@ -199,6 +199,12 @@ void wsrep_update_cluster_state_uuid(const char *str);
 void wsrep_filter_new_cluster(int *argc, char *argv[]);
 
 int wsrep_init();
+/* Check that the configured provider library can be loaded and is a wsrep
+provider with a matching interface version. The library is loaded and
+unloaded again, the provider is never initialized. Meant for configuration
+validation.
+@return false if no problem was found else true (the problem is logged). */
+bool wsrep_provider_validate(const char *provider_str);
 bool wsrep_init_schema(THD *thd);
 void wsrep_deinit();
 void wsrep_recover();

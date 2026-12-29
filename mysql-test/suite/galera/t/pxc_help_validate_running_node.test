@@ -1,0 +1,102 @@
+################################################################################
+# 'mysqld --verbose --help' and 'mysqld --validate-config' are read-only
+# requests. Run with the option file of a running cluster node, they must not
+# initialize the wsrep provider: a second provider instance on the data
+# directory of a running node would write into its GCache and try to join the
+# cluster. --validate-config only loads and unloads the provider library, to
+# check that it is usable.
+#
+# Test:
+# 1. Run --verbose --help with the configuration of running node_2.
+# 2. Run --validate-config with the configuration of running node_2.
+# 3. Run --validate-config with a provider library that does not exist.
+# 4. Run --validate-config with a file that is not a provider library.
+# 5. Check that node_2 is still a healthy member of the cluster.
+################################################################################
+--source include/galera_cluster.inc
+
+--let PROBE_LOG= $MYSQL_TMP_DIR/pxc_help_validate_running_node.log
+--let PROBE_ARGS= --defaults-file=$MYSQLTEST_VARDIR/my.cnf --defaults-group-suffix=.2 --log-error-verbosity=3
+--let $grep_file= $PROBE_LOG
+--let $grep_output= boolean
+
+--echo
+--echo # 1. Run --verbose --help with the configuration of running node_2.
+--echo
+
+--exec $MYSQLD $PROBE_ARGS --verbose --help 1>$PROBE_LOG 2>&1
+
+--echo "The provider is not initialized"
+--let $grep_pattern= Loading provider
+--source include/grep_pattern.inc
+--let $grep_pattern= \[Galera\]
+--source include/grep_pattern.inc
+
+--echo "The help text is printed"
+--let $grep_pattern= ^wsrep-provider 
+--source include/grep_pattern.inc
+
+--echo
+--echo # 2. Run --validate-config with the configuration of running node_2.
+--echo
+
+--exec $MYSQLD $PROBE_ARGS --validate-config 1>$PROBE_LOG 2>&1
+
+--echo "The provider is not initialized"
+--let $grep_pattern= Loading provider
+--source include/grep_pattern.inc
+--let $grep_pattern= \[Galera\]
+--source include/grep_pattern.inc
+
+--echo "The provider library is checked by loading it"
+--let $grep_pattern= wsrep_load\(\): .* loaded successfully
+--source include/grep_pattern.inc
+
+--echo "No errors are reported"
+--let $grep_pattern= \[ERROR\]
+--source include/grep_pattern.inc
+
+--echo
+--echo # 3. Run --validate-config with a provider library that does not exist.
+--echo
+
+# The provider is not initialized, but a wrong path to it is still reported.
+--error 1
+--exec $MYSQLD $PROBE_ARGS --validate-config --wsrep_provider=$MYSQL_TMP_DIR/no_such_provider.so 1>$PROBE_LOG 2>&1
+
+--echo "The missing provider library is reported"
+--let $grep_pattern= \[ERROR\].*wsrep_provider .*no_such_provider\.so.* cannot be loaded
+--source include/grep_pattern.inc
+
+--echo
+--echo # 4. Run --validate-config with a file that is not a provider library.
+--echo
+
+--error 1
+--exec $MYSQLD $PROBE_ARGS --validate-config --wsrep_provider=$MYSQLTEST_VARDIR/my.cnf 1>$PROBE_LOG 2>&1
+
+--echo "The unusable provider library is reported"
+--let $grep_pattern= \[ERROR\].*wsrep_provider .*my\.cnf.* cannot be loaded
+--source include/grep_pattern.inc
+
+--echo
+--echo # 5. Check that node_2 is still a healthy member of the cluster.
+--echo
+
+--connection node_1
+CREATE TABLE t1 (f1 INT PRIMARY KEY);
+INSERT INTO t1 VALUES (1);
+
+--connection node_2
+--let $wait_condition= SELECT COUNT(*) = 1 FROM t1
+--source include/wait_condition.inc
+SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_local_state_comment';
+SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'wsrep_cluster_size';
+INSERT INTO t1 VALUES (2);
+
+--connection node_1
+--let $wait_condition= SELECT COUNT(*) = 2 FROM t1
+--source include/wait_condition.inc
+
+DROP TABLE t1;
+--remove_file $PROBE_LOG
