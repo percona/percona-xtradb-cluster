@@ -21,7 +21,18 @@
 
 # usage: set_suites <BUILD_TYPE>
 function set_suites() {
-  if [[ "$1" == "RelWithDebInfo" ]]; then
+  if [[ "$1" == "Valgrind" ]]; then
+    echo "Setting WORKER_x_MTR_SUITES for Valgrind"
+    # Unit tests will be executed by worker 1
+    WORKER_1_MTR_SUITES="rpl_nogtid,component_encryption_udf,galera_sr,component_audit_log_filter,audit_log,test_services,query_rewrite_plugins,jp,service_udf_registration,interactive_utilities"
+    WORKER_2_MTR_SUITES="main"
+    WORKER_3_MTR_SUITES="rpl,galera_3nodes,percona,rpl_encryption,wsrep,opt_trace,service_sys_var_registration,service_status_var_registration,information_schema"
+    WORKER_4_MTR_SUITES="group_replication,sys_vars,innodb_fts,federated,component_percona_telemetry,galera_nbo,test_service_sql_api,encryption,percona-pam-for-mysql"
+    WORKER_5_MTR_SUITES="innodb,clone,binlog,parts,innodb_gis,component_masking_functions,percona_rpl_gtid,connection_control"
+    WORKER_6_MTR_SUITES="percona_innodb,engines/funcs,galera-x,stress,binlog_gtid,sysschema,funcs_1,funcs_2,secondary_engine,audit_null,galera_encryption"
+    WORKER_7_MTR_SUITES="x,rpl_gtid,component_keyring_file,auth_sec,percona_rpl,galera_3nodes_sr,engines/iuds,gcol,json,auth_openid_connect,component_js_lang"
+    WORKER_8_MTR_SUITES="galera,innodb_zip,perfschema,binlog_nogtid,innodb_undo,galera_3nodes_nbo,collations,gis,percona_binlog,procfs"
+  elif [[ "$1" == "RelWithDebInfo" ]]; then
     echo "Setting WORKER_x_MTR_SUITES for BUILD_TYPE=RelWithDebInfo"
     # Unit tests will be executed by worker 1
     WORKER_1_MTR_SUITES="innodb_undo,test_services,audit_null,service_sys_var_registration,connection_control,service_udf_registration,service_status_var_registration,procfs,interactive_utilities,percona-pam-for-mysql,galera_3nodes"
@@ -30,9 +41,9 @@ function set_suites() {
     WORKER_4_MTR_SUITES="main,rpl,percona_rpl"
     WORKER_5_MTR_SUITES="rpl_nogtid,rpl_gtid,percona_rpl_gtid,galera|big"
     WORKER_6_MTR_SUITES="parts,group_replication,clone,innodb_gis,component_percona_telemetry"
-    WORKER_7_MTR_SUITES="stress,perfschema,component_keyring_file,binlog,percona_binlog,innodb_fts,sys_vars,innodb_zip,x,gcol,engines/iuds,encryption,federated,funcs_1,auth_sec,auth_openid_connect,binlog_nogtid,binlog_gtid,funcs_2,jp,information_schema,rpl_encryption,sysschema,json,opt_trace,collations,gis,query_rewrite_plugins,test_service_sql_api,secondary_engine,component_audit_log_filter,component_encryption_udf,percona,percona_innodb,component_masking_functions,component_percona_telemetry"
+    WORKER_7_MTR_SUITES="stress,perfschema,component_keyring_file,binlog,percona_binlog,innodb_fts,sys_vars,innodb_zip,x,gcol,engines/iuds,encryption,federated,funcs_1,auth_sec,auth_openid_connect,binlog_nogtid,binlog_gtid,funcs_2,jp,information_schema,rpl_encryption,sysschema,json,opt_trace,collations,gis,query_rewrite_plugins,test_service_sql_api,secondary_engine,component_audit_log_filter,component_encryption_udf,percona,percona_innodb,component_masking_functions"
     WORKER_8_MTR_SUITES="galera|nobig,audit_log,component_js_lang"
-  else # Debug (and everything different from "RelWithDebInfo")
+  else # Debug (and everything different from "RelWithDebInfo" and "Valgrind")
     echo "Setting WORKER_x_MTR_SUITES for BUILD_TYPE=Debug"
     # Unit tests will be executed by worker 1
     WORKER_1_MTR_SUITES="innodb_undo,test_services,audit_null,service_sys_var_registration,connection_control,service_udf_registration,service_status_var_registration,procfs,interactive_utilities,percona-pam-for-mysql,binlog,percona_binlog,innodb_zip,x,sys_vars,innodb_fts,stress"
@@ -41,7 +52,7 @@ function set_suites() {
     WORKER_4_MTR_SUITES="main|big,rpl|big,percona_rpl"
     WORKER_5_MTR_SUITES="rpl_nogtid,rpl_gtid,percona_rpl_gtid,galera|big,group_replication|nobig"
     WORKER_6_MTR_SUITES="parts,group_replication|big,innodb_gis"
-    WORKER_7_MTR_SUITES="clone,gcol,engines/iuds,encryption,federated,funcs_1,auth_sec,auth_openid_connect,binlog_nogtid,binlog_gtid,funcs_2,jp,information_schema,rpl_encryption,sysschema,json,opt_trace,collations,gis,query_rewrite_plugins,test_service_sql_api,secondary_engine,component_audit_log_filter,component_encryption_udf,percona,component_masking_functions"
+    WORKER_7_MTR_SUITES="clone,gcol,engines/iuds,encryption,federated,funcs_1,auth_sec,auth_openid_connect,binlog_nogtid,binlog_gtid,funcs_2,jp,information_schema,rpl_encryption,sysschema,json,opt_trace,collations,gis,query_rewrite_plugins,test_service_sql_api,secondary_engine,component_audit_log_filter,component_encryption_udf,percona,component_masking_functions,component_percona_telemetry"
     WORKER_8_MTR_SUITES="galera|nobig,main|nobig,audit_log,component_js_lang"
   fi
 }
