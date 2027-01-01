@@ -21,7 +21,21 @@
 
 # usage: set_suites <BUILD_TYPE>
 function set_suites() {
-  if [[ "$1" == "RelWithDebInfo" ]]; then
+  if [[ "$1" == "Valgrind" ]]; then
+    echo "Setting WORKER_x_MTR_SUITES for Valgrind"
+    # Unit tests will be executed by worker 1
+    # Split derived from suite run times measured in full Valgrind runs.
+    # Only group_replication is split: as a whole suite it takes longer than
+    # the share of work a single worker gets.
+    WORKER_1_MTR_SUITES="rpl"
+    WORKER_2_MTR_SUITES="group_replication|nobig,innodb_undo,innodb_gis,test_services,gcol,audit_null,service_status_var_registration"
+    WORKER_3_MTR_SUITES="main,perfschema,audit_log_filter,galera_3nodes_sr,component_masking_functions,json,gis,encryption,galera_encryption"
+    WORKER_4_MTR_SUITES="group_replication|big,innodb_zip,innodb_fts,parts,federated,wsrep,service_sys_var_registration,connection_control,interactive_utilities"
+    WORKER_5_MTR_SUITES="innodb,engines/funcs,stress,binlog_nogtid,engines/iuds,funcs_1,collations,secondary_engine,service_udf_registration"
+    WORKER_6_MTR_SUITES="galera,x,sys_vars,galera_sr,sysschema,galera_3nodes_nbo,funcs_2,jp,data_masking,percona-pam-for-mysql"
+    WORKER_7_MTR_SUITES="rpl_nogtid,component_encryption_udf,clone,binlog,binlog_gtid,audit_log,galera_nbo,test_service_sql_api,percona,binlog_57_decryption,procfs"
+    WORKER_8_MTR_SUITES="rpl_gtid,galera-x,component_keyring_file,auth_sec,galera_3nodes,rpl_encryption,component_percona_telemetry,query_rewrite_plugins,opt_trace,information_schema"
+  elif [[ "$1" == "RelWithDebInfo" ]]; then
     echo "Setting WORKER_x_MTR_SUITES for BUILD_TYPE=RelWithDebInfo"
     # Unit tests will be executed by worker 1
     # Split derived from measured KH timings (whole-suite and |big/|nobig runs).
@@ -36,7 +50,7 @@ function set_suites() {
     WORKER_6_MTR_SUITES="group_replication|nobig,galera_sr,perfschema,component_percona_telemetry,parts,innodb_fts,innodb_undo,innodb_gis,jp,collations,service_status_var_registration,service_udf_registration"
     WORKER_7_MTR_SUITES="rpl_nogtid,galera-x,galera_3nodes_sr,sys_vars,binlog_nogtid,wsrep,component_masking_functions,query_rewrite_plugins,gcol,engines/iuds,audit_null,funcs_2,encryption"
     WORKER_8_MTR_SUITES="galera_3nodes,rpl_gtid,component_keyring_file,auth_sec,stress,audit_log_filter,funcs_1,innodb_zip,connection_control,opt_trace,gis,binlog_57_decryption,percona-pam-for-mysql"
-  else # Debug (and everything different from "RelWithDebInfo")
+  else # Debug (and everything different from "RelWithDebInfo" and "Valgrind")
     echo "Setting WORKER_x_MTR_SUITES for BUILD_TYPE=Debug"
     # Unit tests will be executed by worker 1
     # Split derived from measured KH timings (whole-suite and |big/|nobig runs).
