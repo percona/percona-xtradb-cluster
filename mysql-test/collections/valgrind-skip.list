@@ -1,0 +1,16 @@
+# Tests in this file are skipped in Valgrind runs on Jenkins: the pipeline
+# passes this file to mysql-test-run.pl with --skip-test-list when it exists.
+# This is in addition to tests disabled by normal disabled.def files
+#
+# The tests below hit the test case timeout (100 minutes under Valgrind)
+# in every Valgrind run, so they only burn time without producing a result.
+galera_3nodes.galera_pc_bootstrap                : BUG#0 Always times out under Valgrind
+galera-x.mysqlx_server_var                       : BUG#0 Always times out under Valgrind
+innodb.alter_table_temp_files_io                 : BUG#0 Always times out under Valgrind
+innodb.bug34790366                               : BUG#0 Always times out under Valgrind
+percona_innodb.bug_ps9092                        : BUG#0 Always times out under Valgrind
+rpl.rpl_relay_log_space_limit_net_write_timeout  : BUG#0 Always times out under Valgrind
+rpl.rpl_compress_1g                              : BUG#0 Always times out under Valgrind
+rpl_gtid.rpl_gtid_parallel                       : BUG#0 Always times out under Valgrind
+percona.show_temp_tables_stress                  : BUG#0 Always times out under Valgrind
+component_encryption_udf.dh_4096                 : BUG#0 Times out under Valgrind in most runs
